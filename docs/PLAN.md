@@ -252,7 +252,7 @@ Tracks the build plan above for the progress page (`node scripts/progress.mjs`).
 - [x] **3.4** README covers build, import, variables, runtimes and limits
 
 ### Phase 4 — Production testing (owner)
-- [ ] **4.1** `docker build` succeeds and GE-Proton prints its version as uid 988
+- [x] **4.1** `docker build` succeeds and GE-Proton prints its version as uid 988
 - [ ] **4.2** Missing inputs give clear errors; prefix, module and port relay work
 - [ ] **4.3** Every runtime resolves `latest` and a pinned version, or falls back with a warning
 - [ ] **4.4** Game installs and the server logs `Kyber started` under Proton-GE
@@ -260,6 +260,6 @@ Tracks the build plan above for the progress page (`node scripts/progress.mjs`).
 - [ ] **4.6** Record which other runtimes reach `Kyber started`
 
 ### Phase 5 — Ship (owner approval)
-- [ ] **5.1** Push the image to ghcr.io/stealthx3/kyber-yolk
+- [x] **5.1** Push the image to ghcr.io/stealthx3/kyber-yolk
 - [ ] **5.2** Import the egg into Pelican
 - [ ] **5.3** Copy the yolk to th-yolks and the egg to th-pelican

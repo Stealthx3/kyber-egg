@@ -18,3 +18,9 @@ Short running log of the build: stage, what was checked, what changed against PL
 
 **Stage 5 (done before the owner's stage 3 and 4 tests): egg generated.**
 - `install.sh`, `tools/egg-variables.json`, `tools/build-egg.py` → `egg-kyber.json` (PLCN_v3). JSON parses, the 16 variables match PLAN.md's table, install.sh is embedded verbatim, image `ghcr.io/stealthx3/kyber-yolk:latest`, author the Stealthx3 no-reply address. Regeneration is idempotent (`--check`).
+
+**Build and publish (host build; owner asked for it).**
+- `docker build` succeeded (one BuildKit warning: constant `--platform` in FROM, intended). Pushed `ghcr.io/stealthx3/kyber-yolk:latest` and `:d421cf1`, digest `sha256:449bd497810dbeca36af54d40cf25f556d3a48ecc3f822ecea98a4a98ad23bac`, linked to github.com/Stealthx3/kyber-egg.
+- Smoke tests as uid 988 with a 100 MB /tmp and a 988-owned home: all three bundled builds print their version (GE-Proton11-16 → wine-11.0 Staging, Wine-GE → 8.0-3001, WineHQ 11.21); module readable; clear errors for missing EA_EMAIL, a ':' in EA_PASSWORD and a missing game; a bogus WINE_VERSION falls back with a warning; `wine latest` (11.23), `wine 11.21` and `proton-cachyos latest` download, verify and cache, and a second boot reuses the cache; the Wine prefix is created as uid 988.
+- Test pitfalls (not bugs): Docker tmpfs is noexec, and a named volume copies the image's 700 /home/container on first mount. Wings bind-mounts a 988-owned directory, so neither applies there.
+- Not yet run: socat relay, the full kyber-server start, the game install, `Kyber started`.
