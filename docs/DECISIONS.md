@@ -13,3 +13,4 @@ add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason
 - **2026-12-03** · decision · Moved PLAN.md, PROMPT.md and PROGRESS.md into docs/ — _why:_ repo structure standard
 - **2026-12-03** · decision · License the project under MIT
 - **2026-12-03** · decision · Copy the yolk to th-yolks and the egg to th-pelican only after production tests pass
+- **2026-12-03** · action · Made the progress page publicly readable by link

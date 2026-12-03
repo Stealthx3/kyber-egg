@@ -5,5 +5,6 @@
   "plan": "docs/PLAN.md",
   "out": "docs/progress/index.html",
   "timezone": "America/Los_Angeles",
-  "artifactUrl": "https://claude.ai/artifact/HEM3jJ8mXpRv5aAuNZHB2G"
+  "artifactUrl": "https://claude.ai/artifact/HEM3jJ8mXpRv5aAuNZHB2G",
+  "artifactPublic": true
 }
