@@ -16,3 +16,4 @@ add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason
 - **2026-12-03** · action · Made the progress page publicly readable by link
 - **2026-12-03** · action · Created the public repository Stealthx3/kyber-egg and pushed the yolk to ghcr.io/stealthx3/kyber-yolk — _why:_ owner asked to publish the yolk and the project
 - **2026-12-03** · decision · Install with a root :installer tag of the yolk instead of a separate installer image — _why:_ Wings runs the installer as the image user and /mnt/install is root-only; a second build target reuses every layer, so nodes pull nothing extra
+- **2026-12-03** · decision · Run the game download through kyber-server --with-wine, with /home/container linked to /mnt/server in the installer — _why:_ Maxima's post-download touchup runs in Wine from the server's prefix; matching paths keep the prefix valid at runtime

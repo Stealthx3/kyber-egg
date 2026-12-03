@@ -2,7 +2,11 @@
 # kyber-server: KYBER dedicated server launcher for Pelican (the egg's startup command).
 #
 #   kyber-server                 validate inputs, pick the Wine runtime, prepare and start the server
-#   kyber-server --resolve-only  only resolve, download and cache the Wine runtime (used by install.sh)
+#   kyber-server --resolve-only  only resolve, download and cache the Wine runtime
+#   kyber-server --with-wine [CMD ...]
+#                                pick the runtime, create or update the Wine prefix, then run CMD
+#                                with Maxima's Wine settings (install.sh runs kyber_cli download_game
+#                                this way: its post-download "touchup" runs the game installer in Wine)
 #
 # Every credential comes from the environment (egg variables), never from the startup line.
 # Wine runtime: WINE_RUNTIME = wine | wine-ge | proton | proton-ge (default) | proton-cachyos
@@ -224,7 +228,35 @@ export_wine_env() {
   export MAXIMA_DISABLE_WINE_VERIFICATION=1
 }
 
+# Create Maxima's Wine prefix, or update it when the runtime changed. Needs WINE_BIN and RT_LABEL.
+prepare_prefix() {
+  local MARKER WINESERVER
+  WINESERVER="$(dirname "$WINE_BIN")/wineserver"
+  export WINEPREFIX="${XDG_DATA_HOME:-$SERVER_ROOT/.local/share}/maxima/wine/prefix"
+  mkdir -p "$WINEPREFIX"
+  MARKER="${WINEPREFIX}/${MARKER_NAME}"
+  if [[ ! -f "$WINEPREFIX/system.reg" ]]; then
+    log "Creating the Wine prefix (first boot, takes a minute) ..."
+    WINEDEBUG=-all "$WINE_BIN" wineboot --init >/dev/null 2>&1 || warn "wineboot --init reported an error"
+    [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
+  elif [[ "$(cat "$MARKER" 2>/dev/null)" != "$RT_LABEL" ]]; then
+    log "Wine runtime changed (was: $(cat "$MARKER" 2>/dev/null || echo unknown)); updating the prefix ..."
+    WINEDEBUG=-all "$WINE_BIN" wineboot -u >/dev/null 2>&1 || warn "wineboot -u reported an error"
+    [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
+  fi
+  echo "$RT_LABEL" > "$MARKER"
+}
+
 # ---------------------------------------------------------------------------
+if [[ "${1:-}" == "--with-wine" ]]; then
+  shift
+  select_runtime
+  export_wine_env
+  log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1)"
+  prepare_prefix
+  (($#)) || exit 0
+  exec "$@"
+fi
 if [[ "${1:-}" == "--resolve-only" ]]; then
   select_runtime
   log "Wine runtime ready: ${RT_LABEL} (${WINE_BIN})"
@@ -254,7 +286,6 @@ fi
 select_runtime
 export_wine_env
 log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1)"
-WINESERVER="$(dirname "$WINE_BIN")/wineserver"
 
 # 3. KYBER module (refreshed from the image on every boot) -----------------
 MODULE_DIR="${SERVER_ROOT}/.local/share/kyber/module"
@@ -262,23 +293,11 @@ MODULE_DIR="${SERVER_ROOT}/.local/share/kyber/module"
 cp -f /opt/kyber/module/vivoxsdk.dll "$GAME_DIR/" || fail "could not copy vivoxsdk.dll into ${GAME_DIR}"
 
 # 4. Wine prefix --------------------------------------------------------------
-export WINEPREFIX="${XDG_DATA_HOME:-$SERVER_ROOT/.local/share}/maxima/wine/prefix"
-mkdir -p "$WINEPREFIX"
-MARKER="${WINEPREFIX}/${MARKER_NAME}"
-if [[ ! -f "$WINEPREFIX/system.reg" ]]; then
-  log "Creating the Wine prefix (first boot, takes a minute) ..."
-  WINEDEBUG=-all "$WINE_BIN" wineboot --init >/dev/null 2>&1 || warn "wineboot --init reported an error"
-  [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
-elif [[ "$(cat "$MARKER" 2>/dev/null)" != "$RT_LABEL" ]]; then
-  log "Wine runtime changed (was: $(cat "$MARKER" 2>/dev/null || echo unknown)); updating the prefix ..."
-  WINEDEBUG=-all "$WINE_BIN" wineboot -u >/dev/null 2>&1 || warn "wineboot -u reported an error"
-  [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
-fi
+prepare_prefix
 if [[ "${KYBER_WINECFG:-0}" == "1" ]]; then
   log "KYBER_WINECFG=1: running winecfg as the upstream image does"
   WINEDEBUG=-all timeout 120 "$WINE_BIN" winecfg >/dev/null 2>&1 || true
 fi
-echo "$RT_LABEL" > "$MARKER"
 
 # 5. Optional settings ------------------------------------------------------
 # Pelican passes every egg variable; KYBER treats an empty one as set, so unset the empty ones.

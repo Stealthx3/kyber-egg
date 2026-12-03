@@ -4,6 +4,13 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Changed
+- The install console prints a new progress line every 5 seconds during the game download: time elapsed, data on disk, speed, kyber_cli's own percentage and an estimate of the time left. kyber_cli's other messages still appear, without its redrawn progress line.
+- The installer now prepares the Wine runtime and Maxima's Wine prefix before the download, so the first boot doesn't have to. `kyber-server --with-wine [CMD]` does this and then runs CMD.
+
+### Fixed
+- The game download failed at the end with "Error when downloading!" after `wine: chdir to /home/container/.local/share/maxima/wine/prefix : No such file or directory`. After the files arrive, Maxima runs the game's installer steps ("touchup") in Wine, and the install container had neither a Wine prefix nor a /home/container. The installer now points /home/container at the server folder, creates the prefix and runs the download with the server's Wine settings.
+
 ### Fixed
 - Install failed at once with "bash: /mnt/install/install.sh: Permission denied" and no other output: Wings runs the install container as the image's user, which could not read the root-only install mount. The egg now installs with the new `:installer` tag (same layers, root), and the script hands its files to the server folder's owner.
 - The `:latest` tag now also defaults to root, so an egg whose install container is still `:latest` (not re-imported) installs too. Server containers are unaffected: Wings always starts them with its own user.
