@@ -1,0 +1,92 @@
+# ----------------------------------
+# Pelican Panel yolk: KYBER dedicated server
+# STAR WARS Battlefront II (2017) via KYBER, on GE-Proton's Wine by default
+# ----------------------------------
+#
+# A thin layer on KYBER's official server image, the only public source of the
+# Linux kyber_cli, the Maxima helpers and the KYBER module. This layer adapts it
+# to Pelican (a "container" user, HOME=/home/container, tini, a STARTUP-driven
+# entrypoint) and bakes one GE-Proton build. Other Wine runtimes are fetched at
+# boot by the launcher (see WINE_RUNTIME / WINE_VERSION in the egg).
+#
+# Base: ghcr.io/armchairdevelopers/kyber-server:latest is the head of KYBER's
+# stable branch. registry.kyber.gg/kyber-server:latest is an older 1.0 build
+# (checked 2026-12-03), so it is not the default.
+# Stage 1 digest: sha256:eb457ca10542dd44e56ab78f7966c9ef37d08080e02640b8f6ee8e3ceb6ddb94
+
+ARG KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server:latest
+FROM --platform=linux/amd64 ${KYBER_IMAGE}
+
+ARG PROTON_GE_VERSION=GE-Proton11-16
+ARG PROTON_GE_ASSET=GE-Proton11-16-x86_64.tar.gz
+ARG PROTON_GE_SHA512=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47216dd321ca2bc7d12d4f63bc985e2e9b390464749bbb421b7d30026fa4b8fda264822
+
+LABEL org.opencontainers.image.title="kyber-yolk" \
+      org.opencontainers.image.description="Pelican yolk for KYBER (Star Wars Battlefront II) dedicated servers" \
+      org.opencontainers.image.authors="Stealthx3"
+
+USER root
+ENV DEBIAN_FRONTEND=noninteractive
+
+# tini: PID 1 and signal forwarding. iproute2: INTERNAL_IP. socat: port relay.
+# curl, git, xz-utils: resolve and fetch Wine runtimes at boot.
+# libpcap, libcapi20, GStreamer GL, PipeWire: optional libraries some Wine/Proton
+# DLLs link against (ldd in stage 1); harmless for a headless server.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      tini iproute2 tzdata ca-certificates curl git xz-utils socat \
+      libpcap0.8t64 libcapi20-3t64 libgstreamer-gl1.0-0 libpipewire-0.3-0t64 \
+ && rm -rf /var/lib/apt/lists/*
+
+# Bundled GE-Proton, checked against its published sha512.
+RUN set -eu; \
+    dir="/opt/runtimes/proton-ge/${PROTON_GE_VERSION}"; \
+    curl -fsSL -o /tmp/proton.tar.gz \
+      "https://github.com/GloriousEggroll/proton-ge-custom/releases/download/${PROTON_GE_VERSION}/${PROTON_GE_ASSET}"; \
+    echo "${PROTON_GE_SHA512}  /tmp/proton.tar.gz" | sha512sum -c -; \
+    mkdir -p "$dir"; \
+    tar -xzf /tmp/proton.tar.gz -C "$dir" --strip-components=1; \
+    rm -f /tmp/proton.tar.gz; \
+    test -x "$dir/files/bin/wine64" || test -x "$dir/files/bin/wine"
+
+# The module lives under /root, which Wings' unprivileged uid can't read: copy it
+# out. Fail the build loudly if any path the launcher relies on has moved.
+RUN set -eu; \
+    for f in /opt/kyber/kyber_cli /opt/kyber/librust_lib.so /opt/kyber/maxima-bootstrap /opt/kyber/wine-helper.exe \
+             /root/.local/share/kyber/module/Kyber.dll /root/.local/share/kyber/module/vivoxsdk.dll \
+             /home/kyber/wine/bin/wine64 /opt/wine-devel/bin/wine; do \
+      test -e "$f" || { echo "expected upstream file missing: $f" >&2; exit 1; }; \
+    done; \
+    mkdir -p /opt/kyber/module; \
+    cp -a /root/.local/share/kyber/module/. /opt/kyber/module/; \
+    chmod -R a+rX /opt/kyber /home/kyber /opt/runtimes
+
+# Pelican expects a user named "container" with HOME=/home/container.
+RUN useradd -m -d /home/container -s /bin/bash container
+
+ENV USER=container \
+    HOME=/home/container \
+    FRB_DART_LOAD_EXTERNAL_LIBRARY_NATIVE_LIB_DIR=/opt/kyber/ \
+    LD_LIBRARY_PATH=/opt/kyber \
+    KYBER_BYPASS_DOCKER_I_REALLY_KNOW_WHAT_I_AM_DOING=1 \
+    MAXIMA_DISABLE_WINE_VERIFICATION=1 \
+    MAXIMA_DISABLE_QRC=1 \
+    KYBER_WINE_BUNDLED=/opt/wine-devel/bin/wine \
+    KYBER_WINE_GE_BUNDLED=/home/kyber/wine/bin/wine64 \
+    KYBER_WINE_GE_BUNDLED_VERSION=GE-Proton8-26 \
+    KYBER_PROTON_GE_BUNDLED=/opt/runtimes/proton-ge/${PROTON_GE_VERSION} \
+    KYBER_PROTON_GE_BUNDLED_VERSION=${PROTON_GE_VERSION}
+
+COPY --chmod=0755 kyber-server /usr/local/bin/kyber-server
+COPY --chmod=0755 entrypoint.sh /entrypoint.sh
+
+USER container
+WORKDIR /home/container
+
+# KYBER's game port is fixed at 25200/udp inside the container; the launcher
+# relays the panel's SERVER_PORT to it. Players normally arrive via KYBER's proxies.
+EXPOSE 25200/udp
+STOPSIGNAL SIGINT
+
+ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+CMD ["/entrypoint.sh"]
