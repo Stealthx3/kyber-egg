@@ -18,7 +18,8 @@ INSTALL_IMAGE = "ghcr.io/stealthx3/kyber-yolk:installer"
 AUTHOR = "6005279+Stealthx3@users.noreply.github.com"
 # Stable UUID so re-imports update the same egg instead of creating a new one.
 EGG_UUID = str(uuid.uuid5(uuid.NAMESPACE_OID, "kyber-egg/egg-kyber"))
-UPDATE_URL = None  # set once the egg has a public raw URL
+# Pelican checks this URL for newer versions of the egg.
+UPDATE_URL = "https://raw.githubusercontent.com/Stealthx3/kyber-egg/refs/heads/main/egg-kyber.json"
 
 REQUIRED_VAR_KEYS = {"name", "env_variable", "default_value", "user_editable", "rules", "description"}
 
