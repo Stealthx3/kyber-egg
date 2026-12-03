@@ -1,0 +1,19 @@
+{
+  "publicIdentity": {
+    "name": "Stealthx3",
+    "handle": "Stealthx3",
+    "email": "6005279+Stealthx3@users.noreply.github.com"
+  },
+  "allow": [
+    "and",
+    "kyber",
+    "kyber.",
+    "container",
+    "getty@tty1.service",
+    "serial-getty@ttyS0.service",
+    "container."
+  ],
+  "skip": [
+    "kyber-pelican/**"
+  ]
+}

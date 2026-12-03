@@ -1,0 +1,11 @@
+# Decision & action log
+
+User decisions and actions on this project, oldest first. Maintained by Claude per REPO-STRUCTURE-STANDARD;
+add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason>"`.
+
+- **2026-12-03** · action · Adopted REPO-STRUCTURE-STANDARD v1 — _why:_ standard included in the project
+- **2026-12-03** · action · Supplied five ai-assets standards (repo structure, PII redaction, VM lab, progress bar, phone alerts) for this project — _why:_ standards attached to the task
+- **2026-12-03** · decision · Egg author is the public Stealthx3 no-reply identity; yolk image is ghcr.io/stealthx3/kyber-yolk
+- **2026-12-03** · decision · Finished yolk goes to th-yolks and the egg to th-pelican (Tesseract-Hosting Gitea repos) — _why:_ chosen when asked where the yolk and egg should live
+- **2026-12-03** · decision · Skip the VM lab for this project; testing happens in production, done by the owner — _why:_ owner's call
+- **2026-12-03** · action · Destroyed the project's lab VM (lab-kyber-egg-main) and its overlay disk — _why:_ VM lab skipped for this project

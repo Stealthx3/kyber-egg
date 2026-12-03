@@ -1,0 +1,18 @@
+Build a Pelican Panel egg and yolk for a KYBER (Star Wars Battlefront II 2017) dedicated server. PLAN.md in this folder is the spec: read all of it before writing any code. It records what KYBER's source code actually does (often different from KYBER's docs), the yolk and egg design, the credentials, the Wine runtime matrix, the networking model, a 6-stage build plan with a check for each stage, and the risks and open questions. If ./kyber-pelican exists, it is an untested earlier draft: reuse what's useful, but PLAN.md wins where they differ.
+
+Key points (details in PLAN.md):
+- Yolk = a thin layer on KYBER's official image (registry.kyber.gg/kyber-server:latest, mirror ghcr.io/armchairdevelopers/kyber-server:latest), adapted to Pelican: user 'container', HOME=/home/container, tini, standard STARTUP entrypoint, module copied out of /root so uid 988 can read it.
+- Wine runtime is chosen by env vars, no rebuild needed: WINE_RUNTIME = wine | wine-ge | proton | proton-ge (default) | proton-cachyos, and WINE_VERSION = bundled | latest | a specific tag or version (WINE_CPU_LEVEL for CachyOS). The image bakes GE-Proton11-16 (sha512 checked) and keeps the base image's WineHQ devel and Wine-GE. Everything else is resolved with git ls-remote, downloaded from the release sources in PLAN.md, verified, and cached under $HOME. Failures fall back to cache, then bundled, then GE-Proton, with a warning. Every runtime runs by pointing MAXIMA_WINE_COMMAND at its Wine binary, with MAXIMA_DISABLE_WINE_VERIFICATION=1. Don't use umu-run: its Steam Runtime container needs user namespaces, which Pelican containers don't allow.
+- Credentials are egg variables, so Pelican passes them as env vars: EA_EMAIL, EA_PASSWORD (no ':'), KYBER_TOKEN, and EA_TOKEN (install only). The launcher builds --credentials from EA_EMAIL:EA_PASSWORD; MAXIMA_CREDENTIALS is an optional advanced override. Secrets never go on the startup line.
+- Ports: KYBER hardcodes 25200 internally but every server is proxied (RequiresProxy=true), so any panel allocation works. Relay SERVER_PORT/udp to 25200 with socat for direct connects.
+
+How to work:
+- Follow the build plan's stages in order and don't start a stage until the previous one's check passes. Keep a short progress log in PROGRESS.md.
+- Before writing code, check every upstream fact PLAN.md relies on against the real image and real release assets, especially each runtime's asset names and its wine vs wine64 layout. Fix the plan when reality differs, and tell me.
+- Rehearse the way Wings runs servers: --user 988:988, a bind-mounted /home/container owned by 988, --tmpfs /tmp:size=100m, STARTUP=kyber-server, a non-25200 SERVER_PORT. Exercise every WINE_RUNTIME with both latest and a pinned version.
+- Generate egg-kyber.json (PLCN_v3) with a script from install.sh and a variables definition. Don't hand-edit the JSON.
+- shellcheck every script. Validate the JSON.
+
+Stop and ask me before: any game download (about 100 GB; check free disk space first), running with real credentials, pushing an image, committing to git, or importing into Pelican. Ask me for the registry image name and the egg author. Never write my EA email, password or tokens into files, image layers, logs you save, or git; read them from env vars I set in the shell.
+
+When you finish (or get blocked), report: what you verified for real vs. what is still assumed, every difference from PLAN.md, which runtimes reached "Kyber started", the answers to PLAN.md's open questions, and the final file list: yolk/Dockerfile, yolk/entrypoint.sh, yolk/kyber-server, install.sh, egg-kyber.json, README.md.
