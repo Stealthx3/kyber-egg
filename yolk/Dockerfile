@@ -15,7 +15,7 @@
 # Stage 1 digest: sha256:eb457ca10542dd44e56ab78f7966c9ef37d08080e02640b8f6ee8e3ceb6ddb94
 
 ARG KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server:latest
-FROM --platform=linux/amd64 ${KYBER_IMAGE}
+FROM --platform=linux/amd64 ${KYBER_IMAGE} AS base
 
 ARG PROTON_GE_VERSION=GE-Proton11-16
 ARG PROTON_GE_ASSET=GE-Proton11-16-x86_64.tar.gz
@@ -81,13 +81,21 @@ ENV USER=container \
 COPY --chmod=0755 kyber-server /usr/local/bin/kyber-server
 COPY --chmod=0755 entrypoint.sh /entrypoint.sh
 
-USER container
-WORKDIR /home/container
-
 # KYBER's game port is fixed at 25200/udp inside the container; the launcher
 # relays the panel's SERVER_PORT to it. Players normally arrive via KYBER's proxies.
 EXPOSE 25200/udp
 STOPSIGNAL SIGINT
-
 ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
 CMD ["/entrypoint.sh"]
+
+# Install container (tag :installer). Wings runs the egg's install script with the
+# image's own user and mounts /mnt/install and /mnt/server root-owned, so the
+# installer must be root. It shares every layer with the runtime image.
+FROM base AS installer
+USER root
+WORKDIR /mnt/server
+
+# Runtime container (default target, tag :latest): Pelican's unprivileged user.
+FROM base AS yolk
+USER container
+WORKDIR /home/container

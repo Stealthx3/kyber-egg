@@ -4,6 +4,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed
+- Install failed at once with "bash: /mnt/install/install.sh: Permission denied" and no other output: Wings runs the install container as the image's user, which could not read the root-only install mount. The egg now installs with the new `:installer` tag (same layers, root), and the script hands its files to the server folder's owner.
+
 ### Added
 
 - Project structure per REPO-STRUCTURE-STANDARD.

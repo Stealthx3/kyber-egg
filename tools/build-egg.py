@@ -13,6 +13,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 IMAGE = "ghcr.io/stealthx3/kyber-yolk:latest"
+# Install container: same image layers, but runs as root (Wings mounts /mnt/install root-only).
+INSTALL_IMAGE = "ghcr.io/stealthx3/kyber-yolk:installer"
 AUTHOR = "6005279+Stealthx3@users.noreply.github.com"
 # Stable UUID so re-imports update the same egg instead of creating a new one.
 EGG_UUID = str(uuid.uuid5(uuid.NAMESPACE_OID, "kyber-egg/egg-kyber"))
@@ -56,7 +58,7 @@ def build(exported_at: str) -> dict:
             "logs": "{}",
             "stop": "^C",
         },
-        "scripts": {"installation": {"script": script, "container": IMAGE, "entrypoint": "bash"}},
+        "scripts": {"installation": {"script": script, "container": INSTALL_IMAGE, "entrypoint": "bash"}},
         "variables": [
             {
                 "name": v["name"],

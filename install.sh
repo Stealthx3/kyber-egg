@@ -45,5 +45,9 @@ if [[ ! -f "${SERVER}/maprotation.txt" ]]; then
 ROT
 fi
 
+# The installer runs as root; give everything it wrote to the owner Wings set on /mnt/server.
+echo "Setting file ownership for the server user ..."
+chown -R --reference="$SERVER" "$SERVER"
+
 echo "KYBER install complete."
 exit 0
