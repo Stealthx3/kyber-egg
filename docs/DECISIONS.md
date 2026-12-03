@@ -10,3 +10,6 @@ add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason
 - **2026-12-03** · decision · Skip the VM lab for this project; testing happens in production, done by the owner — _why:_ owner's call
 - **2026-12-03** · action · Destroyed the project's lab VM (lab-kyber-egg-main) and its overlay disk — _why:_ VM lab skipped for this project
 - **2026-12-03** · approval · Deleted the duplicate plan export (KYBER Pelican Egg & Yolk Build Plan.md) — _why:_ identical to PLAN.md apart from a personal byline
+- **2026-12-03** · decision · Moved PLAN.md, PROMPT.md and PROGRESS.md into docs/ — _why:_ repo structure standard
+- **2026-12-03** · decision · License the project under MIT
+- **2026-12-03** · decision · Copy the yolk to th-yolks and the egg to th-pelican only after production tests pass

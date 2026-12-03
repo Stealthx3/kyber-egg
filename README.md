@@ -74,8 +74,12 @@ Every runtime runs by pointing Maxima's `MAXIMA_WINE_COMMAND` at the build's `wi
 
 ## Documentation
 
-- [Build plan and upstream findings](PLAN.md)
-- [Progress log](PROGRESS.md)
+- [Build plan and upstream findings](docs/PLAN.md)
+- [Progress log](docs/PROGRESS.md)
 - [Decision & action log](docs/DECISIONS.md)
 - [Changelog](docs/CHANGELOG.md)
 - [Progress page](https://claude.ai/artifact/HEM3jJ8mXpRv5aAuNZHB2G)
+
+## License
+
+[MIT](LICENSE). KYBER, Battlefront II, Wine and the Proton builds keep their own licenses; the yolk only layers on KYBER's published image and downloads runtimes from their releases.

@@ -2,7 +2,7 @@
   "pageTitle": "KYBER Egg Progress",
   "eyebrow": "Pelican egg + yolk \u00b7 KYBER on Proton-GE",
   "heading": "KYBER egg progress",
-  "plan": "PLAN.md",
+  "plan": "docs/PLAN.md",
   "out": "docs/progress/index.html",
   "timezone": "America/Los_Angeles",
   "artifactUrl": "https://claude.ai/artifact/HEM3jJ8mXpRv5aAuNZHB2G"

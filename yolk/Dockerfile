@@ -23,7 +23,8 @@ ARG PROTON_GE_SHA512=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47
 
 LABEL org.opencontainers.image.title="kyber-yolk" \
       org.opencontainers.image.description="Pelican yolk for KYBER (Star Wars Battlefront II) dedicated servers" \
-      org.opencontainers.image.authors="Stealthx3"
+      org.opencontainers.image.authors="Stealthx3" \
+      org.opencontainers.image.licenses=MIT
 
 USER root
 ENV DEBIAN_FRONTEND=noninteractive
