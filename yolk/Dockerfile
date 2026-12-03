@@ -95,7 +95,11 @@ FROM base AS installer
 USER root
 WORKDIR /mnt/server
 
-# Runtime container (default target, tag :latest): Pelican's unprivileged user.
+# Runtime container (default target, tag :latest). Wings always starts server
+# containers with its own user (system.user in config.yml, uid 988 by default),
+# so the image's default user only matters for install containers, which Wings
+# starts with no user. Leaving it root means an egg whose install container is
+# still :latest installs too.
 FROM base AS yolk
-USER container
+USER root
 WORKDIR /home/container

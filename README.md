@@ -44,7 +44,7 @@ docker push ghcr.io/stealthx3/kyber-yolk:latest
 docker push ghcr.io/stealthx3/kyber-yolk:installer
 ```
 
-The `:installer` tag is the same image running as root. The egg uses it for the install script, because Wings runs the installer with the image's own user and mounts `/mnt/install` readable by root only. The install script hands its files to the owner Wings set on the server folder.
+Both tags default to root; Wings starts every server container with its own user (uid 988 by default), so the server never runs as root. The `:installer` tag is what the egg names for installs. The egg uses it for the install script, because Wings runs the installer with the image's own user and mounts `/mnt/install` readable by root only. The install script hands its files to the owner Wings set on the server folder.
 
 Rebuild with `--pull` to pick up a newer KYBER release; the launcher copies the KYBER module from the image into the server on every boot. To pin the base, pass `--build-arg KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server@sha256:…`. To bake a different GE-Proton, pass `PROTON_GE_VERSION`, `PROTON_GE_ASSET` and `PROTON_GE_SHA512`.
 
