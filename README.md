@@ -54,7 +54,7 @@ Admin → Eggs → Import `egg-kyber.json`. To change the image or author, edit 
 
 ### 3. Create a server
 
-- **Allocation:** any port. Players reach the server through KYBER's relay proxies, which it connects out to (outbound HTTPS/WSS is required). The allocated `SERVER_PORT` is relayed to the game's internal 25200/udp for direct connects.
+- **Allocation:** one port per server, UDP. See [Port allocations](#port-allocations).
 - **Disk:** about 120 GB (game ~100 GB, plus about 1 GB per cached Proton build). **RAM:** 4 GB or more.
 - **Variables:** EA Email and EA Password of an account that owns the game, a KYBER Token (`kyber_cli get_token`), the server name. For the automatic game download, set an EA Token (`kyber_cli get_ea_token`) right before installing, since it expires quickly; otherwise upload the game into `battlefront/` over SFTP.
 - **PID limit:** Wine plus Frostbite start many threads. If the server dies with "resource temporarily unavailable", raise `docker.container_pid_limit` in the Wings config.
@@ -63,6 +63,27 @@ Admin → Eggs → Import `egg-kyber.json`. To change the image or author, edit 
 
 - **Console commands:** a line typed in the panel's console runs in the game console, through KYBER's own command call. KYBER's commands start with `Kyber.`, for example `Kyber.Broadcast Restart in 5 minutes`, `Kyber.LoadLevel <level> <mode>`, `Kyber.ShuffleTeams`. Type `help` for a short list. The result appears as `[Console] Result: ...`.
 - **Stopping:** the panel's Stop button (or typing `stop`) warns the players with a broadcast, asks the game to close, waits for it, ends the Wine session in order (Wine saves its registry) and exits cleanly. If the game doesn't close within about 15 seconds, its Wine session is ended; the whole stop takes at most about a minute. Player stats are kept by KYBER's online service, not on the server's disk. Optional variables: `KYBER_STOP_MESSAGE`, `KYBER_STOP_DELAY` (seconds, default 3).
+
+## Port allocations
+
+**One allocation per server is all the egg needs.** Assign no additional allocations: the server uses no second port.
+
+| Port | Protocol | Open in the firewall | What it is |
+|---|---|---|---|
+| The server's allocation (`SERVER_PORT`) | UDP | Yes, inbound UDP | Direct connections by IP. The launcher relays it to the game's fixed port 25200 inside the container. |
+| 25200 | UDP | Only if it is the allocation | The game's own port, inside the container. KYBER hard-codes it. |
+| Outbound | TCP and UDP | Allow outbound traffic | KYBER's API, its server management gateway and its relay proxies, plus EA's login and license servers. The server makes these connections itself. |
+| Internal ports | TCP | No | `kyber_cli`'s helper ports and KYBER's command interface: random ports inside the container. Don't allocate them. |
+
+Recommendations:
+
+- **Most players never use the allocation.** They join from KYBER's server browser through KYBER's relay proxies (Chicago, Ashburn, Nuremberg and Sydney in our test), which the server connects out to. So a server behind NAT, or with every inbound port closed, should still be listed and joinable (not yet tested with a player). Blocking outbound traffic, on the other hand, keeps it out of the browser.
+- **Allocate 25200 for the first server on an IP address if it's free.** The game then listens on the allocation itself and no relay runs. On any other port the console shows `Relaying panel port <port>/udp to the game's 25200/udp`, which is normal.
+- **For more servers on the same IP, use a block of consecutive UDP ports**, for example 25200 to 25209 for up to ten servers. Each server keeps its own 25200 inside its container, so they don't conflict. The relay handles the rest.
+- **TCP on the allocation is unused.** Pelican creates allocations for both protocols. You can leave TCP closed in the host firewall.
+- **Players who connect by IP through the relay all appear to the game as `127.0.0.1`**, so anything in the game that goes by IP address treats them as one player. Allocate 25200 if that matters. This doesn't apply to players who join through KYBER's proxies.
+
+Tested in the VM lab: allocation 27015 relayed to 25200, with the four proxy connections opened. Not yet tested: a player joining by IP through the relay.
 
 ## Wine runtimes
 
