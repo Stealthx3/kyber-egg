@@ -38,7 +38,8 @@ docs/PROGRESS.md         # short running log: stage, what was checked, what chan
 - Choosing the registry image name or the egg's author: ask, don't guess.
 
 ## Standards
-The VM lab standard does not apply: the owner tests in production. These ai-assets standards apply to this project (copies in `docs/standards/`):
+These ai-assets standards apply to this project (copies in `docs/standards/`):
+- `VM-LAB-STANDARD.md`: Build/test only via scripts/lab.sh (see docs/LAB.md). Guests are watchable in virt-manager. The lab runs a real Pelican panel and Wings (owner asked for VM testing on 2026-12-03).
 - `REPO-STRUCTURE-STANDARD.md`: layout, README, decision log (`docs/DECISIONS.md`); check with `node scripts/repo-check.mjs check`.
 - `PII-REDACTION-STANDARD.md`: no personal or environment details anywhere; public identity Stealthx3. Scan with `node scripts/pii-scan.mjs scan` before anything leaves the machine.
 - `PROGRESS-BAR-STANDARD.md`: progress page generated from the checklist at the end of `docs/PLAN.md` by `node scripts/progress.mjs`.

@@ -2,6 +2,7 @@
 .env
 *.env
 !.env.example
+!lab.env
 
 # Local rehearsal volume, game files, downloaded runtimes
 test-server/
