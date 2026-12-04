@@ -489,7 +489,8 @@ while kill -0 "$KPID" 2>/dev/null; do
         "") ;;
         stop | quit | exit | end) stop_server ;;
         help | "?") console_help ;;
-        *) kyber_command "$line" ;;
+        *) kyber_command "$line" &&
+             log "Sent to the game console: ${line} (KYBER prints a [Console] Result line only when the command returns text)" ;;
       esac
     elif (($? <= 128)); then
       STDIN_OPEN=0   # no console attached (EOF)
