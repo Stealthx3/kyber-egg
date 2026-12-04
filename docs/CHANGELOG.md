@@ -4,7 +4,17 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Security
+- The server console and Docker's log showed the EA email and password in plain text: `kyber_cli --verbose` prints all its arguments. `--verbose` is now passed only with `KYBER_DEBUG=1`, and all server output passes a filter that replaces the EA login, password, email and KYBER token with `[hidden]`.
+
+### Fixed (tested in the VM lab under real Wings)
+- A reinstall hung for good at "kyber_cli: 100.00%". The game's installer steps ("touchup") failed with `wine: '.../maxima/wine/prefix' is not owned by you`, because the previous install had handed the prefix to the server user and the installer runs as root, and kyber_cli kept running after its "Error when downloading!". The installer now takes the prefix back for the run, and stops kyber_cli 15 seconds after that error and fails the install with it.
+- The touchup then failed with "Application tried to create a window, but no driver could be loaded". The installer now gives Wine a virtual display (Xvfb, already in the image) and a runtime directory.
+- With the game files present but the touchup not done, a reinstall skipped the download, so the touchup never ran. The installer now resumes a download that Maxima still lists as unfinished (it takes seconds once the files are there).
+- The game crashed while Kyber was injected (page fault in msvcp140). The touchup installs Microsoft's VC++ 2015 runtime, whose msvcp140 is too old for Kyber.dll; the prefix now prefers Wine's own msvcp140 and vcruntime140. The launcher also copies GE-Proton's vkd3d DLLs into the prefix and sets `WINEDLLPATH` as Proton's own script does, so d3d11 loads.
+
 ### Changed
+- The download's time-left estimate works in hundredths of a percent, so it no longer jumps at each whole percent.
 - The install console prints a new progress line every 5 seconds during the game download: time elapsed, data on disk, speed, kyber_cli's own percentage and an estimate of the time left. kyber_cli's other messages still appear, without its redrawn progress line.
 - The installer now prepares the Wine runtime and Maxima's Wine prefix before the download, so the first boot doesn't have to. `kyber-server --with-wine [CMD]` does this and then runs CMD.
 

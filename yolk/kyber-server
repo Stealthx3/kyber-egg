@@ -224,6 +224,11 @@ export_wine_env() {
     [[ -d "$lib" && "$top" == */files ]] && LD_LIBRARY_PATH="${lib}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
   done
   export LD_LIBRARY_PATH
+  # Proton keeps vkd3d (needed by wined3d, so by d3d11) outside Wine's own DLL folder and
+  # adds it with WINEDLLPATH, as its proton script does. Without it the game can't load d3d11.
+  if [[ "$top" == */files && -d "$top/lib/vkd3d" ]]; then
+    export WINEDLLPATH="$top/lib/vkd3d:$top/lib/wine${WINEDLLPATH:+:$WINEDLLPATH}"
+  fi
   export MAXIMA_WINE_COMMAND="$WINE_BIN"
   export MAXIMA_DISABLE_WINE_VERIFICATION=1
 }
@@ -244,6 +249,30 @@ prepare_prefix() {
     WINEDEBUG=-all "$WINE_BIN" wineboot -u >/dev/null 2>&1 || warn "wineboot -u reported an error"
     [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
   fi
+  # Proton builds its prefixes from a template that holds the vkd3d DLLs wined3d (so d3d11)
+  # imports; wineboot leaves them out. Copy this runtime's into the prefix on every start.
+  local top
+  top="$(dirname "$(dirname "$WINE_BIN")")"
+  if [[ -d "$top/lib/vkd3d/x86_64-windows" ]]; then
+    cp -f "$top"/lib/vkd3d/x86_64-windows/*.dll "$WINEPREFIX/drive_c/windows/system32/" || warn "could not copy vkd3d (64-bit) into the prefix"
+    [[ -d "$WINEPREFIX/drive_c/windows/syswow64" && -d "$top/lib/vkd3d/i386-windows" ]] &&
+      { cp -f "$top"/lib/vkd3d/i386-windows/*.dll "$WINEPREFIX/drive_c/windows/syswow64/" || warn "could not copy vkd3d (32-bit) into the prefix"; }
+  fi
+  # The game's installer steps put Microsoft's VC++ 2015 runtime into the prefix. Its msvcp140
+  # is older than the one Kyber.dll is built against, and Kyber crashes in it when injected.
+  # Wine's own builds of these DLLs are current, so the prefix prefers them.
+  local dll
+  for dll in msvcp140 vcruntime140; do
+    if ! awk -v want="\"${dll}\"=\"builtin\"" '
+           /^\[/ { in_sec = ($0 ~ /^\[Software\\\\Wine\\\\DllOverrides\]/) }
+           in_sec && $0 == want { found = 1 }
+           END { exit !found }' "$WINEPREFIX/user.reg" 2>/dev/null; then
+      log "Making the prefix use Wine's own ${dll}.dll"
+      WINEDEBUG=-all "$WINE_BIN" reg add 'HKCU\Software\Wine\DllOverrides' /v "$dll" /d builtin /f >/dev/null 2>&1 ||
+        warn "could not set the ${dll} override"
+    fi
+  done
+  [[ -x "$WINESERVER" ]] && "$WINESERVER" -w
   echo "$RT_LABEL" > "$MARKER"
 }
 
@@ -336,10 +365,30 @@ fi
 
 args=(/opt/kyber/kyber_cli)
 [[ "${KYBER_DEBUG:-0}" == "1" ]] && args+=(--debug)
-args+=(start_server --show-console --credentials="${CREDENTIALS}" --token "${KYBER_TOKEN}" --game-path "${GAME_EXE}" --verbose)
+args+=(start_server --show-console --credentials="${CREDENTIALS}" --token "${KYBER_TOKEN}" --game-path "${GAME_EXE}")
+# --verbose makes kyber_cli print all its arguments, the EA login among them.
+[[ "${KYBER_DEBUG:-0}" == "1" ]] && args+=(--verbose)
 [[ -f "${SERVER_ROOT}/startup_commands.txt" ]] && args+=(--startup-commands "${SERVER_ROOT}/startup_commands.txt")
 args+=("$@")
 unset EA_EMAIL EA_PASSWORD MAXIMA_CREDENTIALS   # now only in kyber_cli's arguments, as upstream
+
+# Everything kyber_cli writes reaches the panel console and Docker's log, so it passes a filter
+# that replaces the EA login (whole, password, email) and the KYBER token with [hidden]. The
+# filter ignores the stop signal and ends when kyber_cli does; kyber_cli stays the process
+# Wings signals and the one that reads console commands.
+# (A bash loop, not awk: mawk reads a pipe in blocks, which holds lines back for minutes.)
+redact_output() {
+  local line s
+  local -a secrets=("$CREDENTIALS" "${CREDENTIALS#*:}" "${CREDENTIALS%%:*}" "$KYBER_TOKEN")
+  trap '' INT TERM
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    for s in "${secrets[@]}"; do
+      ((${#s} >= 4)) && line=${line//"$s"/[hidden]}
+    done
+    printf '%s\n' "$line"
+  done
+}
+exec > >(redact_output) 2>&1
 
 log "Starting KYBER server '${KYBER_SERVER_NAME}'"
 cd /opt/kyber || fail "/opt/kyber missing"
