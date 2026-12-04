@@ -80,6 +80,8 @@ ENV USER=container \
 
 COPY --chmod=0755 kyber-server /usr/local/bin/kyber-server
 COPY --chmod=0755 entrypoint.sh /entrypoint.sh
+# Optional diagnostic plugin (KYBER_TICK_STATS=1): logs the server's tick statistics.
+COPY --chmod=0755 plugins/ /opt/kyber/plugins/
 
 # KYBER's game port is fixed at 25200/udp inside the container; the launcher
 # relays the panel's SERVER_PORT to it. Players normally arrive via KYBER's proxies.

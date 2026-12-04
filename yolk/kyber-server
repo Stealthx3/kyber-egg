@@ -11,6 +11,7 @@
 # Every credential comes from the environment (egg variables), never from the startup line.
 # Wine runtime: WINE_RUNTIME = wine | wine-ge | proton | proton-ge (default) | proton-cachyos
 #               WINE_VERSION = bundled | latest | a release tag or version; WINE_CPU_LEVEL for CachyOS.
+#               WINE_SYNC = auto (default) | fsync | esync | server. KYBER_TICK_STATS=1 logs tick stats.
 set -uo pipefail
 
 SERVER_ROOT="${HOME:-/home/container}"
@@ -231,6 +232,34 @@ export_wine_env() {
   fi
   export MAXIMA_WINE_COMMAND="$WINE_BIN"
   export MAXIMA_DISABLE_WINE_VERIFICATION=1
+  select_sync "$top"
+}
+
+# How Wine synchronizes threads (WINE_SYNC = auto | fsync | esync | server). Started directly,
+# Wine routes every wait through wineserver ("server-side synchronization"); Proton's own
+# script turns on fsync and esync instead. Frostbite's threads wait on each other constantly,
+# so server-side sync can make server ticks uneven. auto: fsync if the build has it, else esync,
+# else Wine's default. Without kernel support Wine falls back to server-side sync by itself.
+select_sync() {
+  local top="$1" want="${WINE_SYNC:-auto}" ntdll has=""
+  unset WINEFSYNC WINEESYNC
+  ntdll="$(find "$top" -path '*x86_64-unix/ntdll.so' -print -quit 2>/dev/null)"
+  if [[ -n "$ntdll" ]]; then
+    grep -aq WINEFSYNC "$ntdll" && has+=" fsync"
+    grep -aq WINEESYNC "$ntdll" && has+=" esync"
+  fi
+  case "$want" in
+    auto) if [[ "$has" == *fsync* ]]; then want=fsync; elif [[ "$has" == *esync* ]]; then want=esync; else want=server; fi ;;
+    fsync | esync | server) [[ "$want" == server || "$has" == *"$want"* ]] ||
+      { warn "WINE_SYNC=${want}, but this Wine build doesn't support it; using Wine's default."; want=server; } ;;
+    *) warn "unknown WINE_SYNC '${want}'; using auto."; WINE_SYNC=auto; select_sync "$top"; return ;;
+  esac
+  case "$want" in
+    fsync) export WINEFSYNC=1 ;;
+    esync) ulimit -n "$(ulimit -Hn)" 2>/dev/null   # esync keeps one file descriptor per object
+           export WINEESYNC=1 ;;
+  esac
+  SYNC_MODE="$want"
 }
 
 # Create Maxima's Wine prefix, or update it when the runtime changed. Needs WINE_BIN and RT_LABEL.
@@ -281,7 +310,7 @@ if [[ "${1:-}" == "--with-wine" ]]; then
   shift
   select_runtime
   export_wine_env
-  log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1)"
+  log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1), thread sync: ${SYNC_MODE:-server}"
   prepare_prefix
   (($#)) || exit 0
   exec "$@"
@@ -314,7 +343,7 @@ fi
 # 2. Wine runtime ------------------------------------------------------------
 select_runtime
 export_wine_env
-log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1)"
+log "Wine runtime: ${RT_LABEL} -> $("$WINE_BIN" --version 2>/dev/null | tail -n1), thread sync: ${SYNC_MODE:-server}"
 
 # 3. KYBER module (refreshed from the image on every boot) -----------------
 MODULE_DIR="${SERVER_ROOT}/.local/share/kyber/module"
@@ -350,6 +379,18 @@ elif (( ${#collections[@]} > 1 )); then
   warn "${MODS_PATH} holds ${#collections[@]} .kbcollection files; keep exactly one. Starting without mods."
 else
   log "No .kbcollection in ${MODS_PATH}; starting without mods."
+fi
+
+# Optional tick statistics: KYBER's DedicatedServer:PerformanceStatsMessage (ticks per second,
+# average and worst tick time), logged every 10 s by the TickStats plugin shipped in the image.
+# The game is a Windows process, so the plugin folder is given as a Wine drive path.
+if [[ "${KYBER_TICK_STATS:-0}" == "1" ]]; then
+  if [[ -n "${KYBER_DEV_PLUGIN_PATH:-}" ]]; then
+    warn "KYBER_TICK_STATS=1 is ignored: KYBER_DEV_PLUGIN_PATH is already set."
+  else
+    export KYBER_DEV_PLUGIN_PATH='Z:\opt\kyber\plugins\TickStats'
+    log "Tick stats on: a [TickStats] line every 10 seconds once the level is loaded."
+  fi
 fi
 
 # 6. Port relay and launch ----------------------------------------------------

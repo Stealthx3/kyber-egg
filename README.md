@@ -95,6 +95,8 @@ Tested in the VM lab: allocation 27015 relayed to 25200, with the four proxy con
 | `proton` | none | `latest`, `UMU-Proton-11.0-2e`, `UMU-Proton-10.0-4` | Open-Wine-Components/umu-proton |
 | `proton-cachyos` | none | `latest`, `cachyos-11.0-20261014-slr` (+ `WINE_CPU_LEVEL`) | CachyOS/proton-cachyos |
 
+**Thread sync (`WINE_SYNC`).** Started directly, Wine routes every thread wait through `wineserver` ("server-side synchronization"), which can make the server's ticks uneven. Players then see connection warnings although play is smooth. `auto` (the default) uses fsync when the build supports it (GE-Proton and Wine-GE do), as Proton's own script does, else esync, else Wine's default; `fsync`, `esync` and `server` force a mode. Wine prints `fsync: up and running.` when it's active, and falls back by itself on kernels without fsync support. To check how smoothly the server runs, set **Log Tick Stats** (`KYBER_TICK_STATS`) to 1: every 10 seconds the console shows a `[TickStats]` line with ticks per second (about 30 is healthy) and the average and worst tick time.
+
 Every runtime runs by pointing Maxima's `MAXIMA_WINE_COMMAND` at the build's `wine64` (or `wine`, for Wine 11 builds). Proton's own launcher and umu are not used: umu's Steam Runtime container needs user namespaces, which Pelican containers don't allow. KYBER has only been proven on its bundled Wine-GE 8, so if GE-Proton misbehaves, switch to `wine-ge`.
 
 ## Security notes

@@ -5,6 +5,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 ## [Unreleased]
 
 ### Added
+- Wine thread sync (`WINE_SYNC`, default `auto`): the launcher turns on fsync for builds that have it (GE-Proton, Wine-GE), as Proton's own script does, instead of Wine's server-side synchronization, which can make server ticks uneven (a likely cause of in-game connection warnings while play is smooth). `esync` and `server` can be chosen; the console shows the mode next to the runtime.
+- Tick statistics (`KYBER_TICK_STATS=1`): a small KYBER plugin shipped in the image logs the server's ticks per second and average and worst tick time every 10 seconds.
 - Console commands: lines typed in the panel console now run in the game console (KYBER's `kyber_interface.Common/RunCommand` gRPC call, sent with curl). `help` lists some KYBER commands. kyber_cli itself doesn't read the console, so commands did nothing before. Each delivered command is confirmed with `[kyber] Sent to the game console: ...`, since KYBER prints a result only when the command returns text.
 - Clean stop: the panel's Stop (or typing `stop`) broadcasts a warning, asks the game to close, waits for kyber_cli, ends the Wine session with SIGTERM if needed (wineserver saves the registry), stops the port relay and exits 0. Before, `tini -g` sent SIGINT to every process at once. `tini` now signals only the launcher, which `entrypoint.sh` starts with `exec`.
 

@@ -4,7 +4,7 @@
         "version": "PLCN_v3",
         "update_url": "https://raw.githubusercontent.com/Stealthx3/kyber-egg/refs/heads/main/egg-kyber.json"
     },
-    "exported_at": "2026-12-04T01:03:20+00:00",
+    "exported_at": "2026-12-04T02:35:01+00:00",
     "name": "KYBER (Star Wars Battlefront II)",
     "author": "6005279+Stealthx3@users.noreply.github.com",
     "uuid": "05330aba-0ed8-5f43-ba0f-a4e3ef1abf8d",
@@ -245,6 +245,20 @@
             "sort": 15
         },
         {
+            "name": "Wine Thread Sync",
+            "description": "How Wine synchronizes threads. auto = fsync when the build supports it (GE-Proton, Wine-GE), else esync, else Wine's default. server = Wine's slow default, for comparison.",
+            "env_variable": "WINE_SYNC",
+            "default_value": "auto",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": [
+                "required",
+                "string",
+                "in:auto,fsync,esync,server"
+            ],
+            "sort": 16
+        },
+        {
             "name": "Debug Logging",
             "description": "1 = start kyber_cli with --debug (logs every Maxima event).",
             "env_variable": "KYBER_DEBUG",
@@ -255,7 +269,20 @@
                 "required",
                 "boolean"
             ],
-            "sort": 16
+            "sort": 17
+        },
+        {
+            "name": "Log Tick Stats",
+            "description": "1 = log the server's tick statistics (ticks per second, average and worst tick time) every 10 seconds.",
+            "env_variable": "KYBER_TICK_STATS",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": [
+                "required",
+                "boolean"
+            ],
+            "sort": 18
         }
     ]
 }

@@ -44,7 +44,13 @@
   {"name": "CPU Level (CachyOS only)", "env_variable": "WINE_CPU_LEVEL", "default_value": "x86_64", "user_editable": true,
    "rules": ["required", "string", "in:x86_64,x86_64_v3"],
    "description": "CachyOS Proton build: x86_64, or x86_64_v3 for CPUs with AVX2."},
+  {"name": "Wine Thread Sync", "env_variable": "WINE_SYNC", "default_value": "auto", "user_editable": true,
+   "rules": ["required", "string", "in:auto,fsync,esync,server"],
+   "description": "How Wine synchronizes threads. auto = fsync when the build supports it (GE-Proton, Wine-GE), else esync, else Wine's default. server = Wine's slow default, for comparison."},
   {"name": "Debug Logging", "env_variable": "KYBER_DEBUG", "default_value": "0", "user_editable": true,
    "rules": ["required", "boolean"],
-   "description": "1 = start kyber_cli with --debug (logs every Maxima event)."}
+   "description": "1 = start kyber_cli with --debug (logs every Maxima event)."},
+  {"name": "Log Tick Stats", "env_variable": "KYBER_TICK_STATS", "default_value": "0", "user_editable": true,
+   "rules": ["required", "boolean"],
+   "description": "1 = log the server's tick statistics (ticks per second, average and worst tick time) every 10 seconds."}
 ]
