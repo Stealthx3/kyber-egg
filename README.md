@@ -59,6 +59,11 @@ Admin → Eggs → Import `egg-kyber.json`. To change the image or author, edit 
 - **Variables:** EA Email and EA Password of an account that owns the game, a KYBER Token (`kyber_cli get_token`), the server name. For the automatic game download, set an EA Token (`kyber_cli get_ea_token`) right before installing, since it expires quickly; otherwise upload the game into `battlefront/` over SFTP.
 - **PID limit:** Wine plus Frostbite start many threads. If the server dies with "resource temporarily unavailable", raise `docker.container_pid_limit` in the Wings config.
 
+### 4. Console and stopping
+
+- **Console commands:** a line typed in the panel's console runs in the game console, through KYBER's own command call. KYBER's commands start with `Kyber.`, for example `Kyber.Broadcast Restart in 5 minutes`, `Kyber.LoadLevel <level> <mode>`, `Kyber.ShuffleTeams`. Type `help` for a short list. The result appears as `[Console] Result: ...`.
+- **Stopping:** the panel's Stop button (or typing `stop`) warns the players with a broadcast, asks the game to close, waits for it, ends the Wine session in order (Wine saves its registry) and exits cleanly. If the game doesn't close within about 15 seconds, its Wine session is ended; the whole stop takes at most about a minute. Player stats are kept by KYBER's online service, not on the server's disk. Optional variables: `KYBER_STOP_MESSAGE`, `KYBER_STOP_DELAY` (seconds, default 3).
+
 ## Wine runtimes
 
 | `WINE_RUNTIME` | Bundled | `WINE_VERSION` examples | Source |
@@ -75,6 +80,8 @@ Every runtime runs by pointing Maxima's `MAXIMA_WINE_COMMAND` at the build's `wi
 
 - Pelican shows every egg variable to anyone with access to the server, so EA credentials and tokens are readable by subusers. Use a dedicated EA account that owns the game.
 - As in KYBER's own image, the EA login is passed to `kyber_cli` as a process argument inside the container.
+- The server's output passes a filter that replaces the EA login, password, email and KYBER token with `[hidden]`, so they don't reach the console or Docker's log.
+- KYBER's module serves its command interface (no authentication) on a random port on every address of the container, as upstream does. Containers in the same Wings network could reach it; nothing outside the node can.
 
 ## Documentation
 

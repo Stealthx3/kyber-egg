@@ -4,6 +4,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Added
+- Console commands: lines typed in the panel console now run in the game console (KYBER's `kyber_interface.Common/RunCommand` gRPC call, sent with curl). `help` lists some KYBER commands. kyber_cli itself doesn't read the console, so commands did nothing before.
+- Clean stop: the panel's Stop (or typing `stop`) broadcasts a warning, asks the game to close, waits for kyber_cli, ends the Wine session with SIGTERM if needed (wineserver saves the registry), stops the port relay and exits 0. Before, `tini -g` sent SIGINT to every process at once. `tini` now signals only the launcher, which `entrypoint.sh` starts with `exec`.
+
 ### Security
 - The server console and Docker's log showed the EA email and password in plain text: `kyber_cli --verbose` prints all its arguments. `--verbose` is now passed only with `KYBER_DEBUG=1`, and all server output passes a filter that replaces the EA login, password, email and KYBER token with `[hidden]`.
 

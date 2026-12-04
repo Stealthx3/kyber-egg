@@ -85,7 +85,7 @@ COPY --chmod=0755 entrypoint.sh /entrypoint.sh
 # relays the panel's SERVER_PORT to it. Players normally arrive via KYBER's proxies.
 EXPOSE 25200/udp
 STOPSIGNAL SIGINT
-ENTRYPOINT ["/usr/bin/tini", "-g", "--"]
+ENTRYPOINT ["/usr/bin/tini", "--"]
 CMD ["/entrypoint.sh"]
 
 # Install container (tag :installer). Wings runs the egg's install script with the

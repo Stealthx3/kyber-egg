@@ -13,5 +13,6 @@ echo "Running on Debian $(cat /etc/debian_version)"
 MODIFIED_STARTUP=$(eval echo "$(echo "${STARTUP}" | sed -e 's/{{/${/g' -e 's/}}/}/g')")
 echo ":/home/container$ ${MODIFIED_STARTUP}"
 
-# shellcheck disable=SC2086
-eval ${MODIFIED_STARTUP}
+# exec: the startup command (kyber-server) replaces this shell, so the panel's stop signal
+# reaches it directly and it can shut the game down in order.
+eval "exec ${MODIFIED_STARTUP}"

@@ -359,13 +359,26 @@ GAME_PORT=25200
 if [[ -n "${SERVER_PORT:-}" && "${SERVER_PORT}" != "${GAME_PORT}" ]]; then
   log "Relaying panel port ${SERVER_PORT}/udp to the game's ${GAME_PORT}/udp"
   socat -T 600 "UDP4-LISTEN:${SERVER_PORT},fork,reuseaddr" "UDP4:127.0.0.1:${GAME_PORT}" &
+  RELAY_PID=$!
   sleep 0.5
-  kill -0 $! 2>/dev/null || fail "socat could not listen on ${SERVER_PORT}/udp"
+  kill -0 "$RELAY_PID" 2>/dev/null || fail "socat could not listen on ${SERVER_PORT}/udp"
+fi
+
+# KYBER's module serves a gRPC "interface" on this port; console commands go to it (see 7.).
+# A random free port unless KYBER_INTERFACE_PORT is set. The module listens on every address,
+# as upstream does, so it is reachable inside the node's Docker network, not from outside.
+IFACE_PORT="${KYBER_INTERFACE_PORT:-}"
+if [[ -z "$IFACE_PORT" ]]; then
+  for _ in $(seq 1 50); do
+    IFACE_PORT=$((20000 + RANDOM % 40000))
+    [[ -z "$(ss -Hltn "sport = :${IFACE_PORT}" 2>/dev/null)" ]] && break
+  done
 fi
 
 args=(/opt/kyber/kyber_cli)
 [[ "${KYBER_DEBUG:-0}" == "1" ]] && args+=(--debug)
-args+=(start_server --show-console --credentials="${CREDENTIALS}" --token "${KYBER_TOKEN}" --game-path "${GAME_EXE}")
+args+=(start_server --show-console --credentials="${CREDENTIALS}" --token "${KYBER_TOKEN}" --game-path "${GAME_EXE}"
+       --interface-port "${IFACE_PORT}")
 # --verbose makes kyber_cli print all its arguments, the EA login among them.
 [[ "${KYBER_DEBUG:-0}" == "1" ]] && args+=(--verbose)
 [[ -f "${SERVER_ROOT}/startup_commands.txt" ]] && args+=(--startup-commands "${SERVER_ROOT}/startup_commands.txt")
@@ -374,8 +387,7 @@ unset EA_EMAIL EA_PASSWORD MAXIMA_CREDENTIALS   # now only in kyber_cli's argume
 
 # Everything kyber_cli writes reaches the panel console and Docker's log, so it passes a filter
 # that replaces the EA login (whole, password, email) and the KYBER token with [hidden]. The
-# filter ignores the stop signal and ends when kyber_cli does; kyber_cli stays the process
-# Wings signals and the one that reads console commands.
+# filter ignores the stop signal and ends when everything writing to it has.
 # (A bash loop, not awk: mawk reads a pipe in blocks, which holds lines back for minutes.)
 redact_output() {
   local line s
@@ -390,6 +402,103 @@ redact_output() {
 }
 exec > >(redact_output) 2>&1
 
-log "Starting KYBER server '${KYBER_SERVER_NAME}'"
+# 7. Console commands and a clean stop -------------------------------------------------
+# kyber_cli doesn't read the console. This script stays running: it passes each line typed
+# in the panel to the game console through KYBER's RunCommand call, and on "stop" (or the
+# panel's stop signal) it warns the players, asks the game to close, waits for kyber_cli,
+# and lets Wine save its prefix before the container ends.
+
+# kyber_command CMD: run CMD in the game console (gRPC kyber_interface.Common/RunCommand, by curl
+# over HTTP/2). The module prints the result as "[Console] Result: ...".
+kyber_command() {
+  local LC_ALL=C cmd="$1" n m varint f status
+  n=${#cmd}
+  ((n > 0 && n < 16384)) || { warn "console command is empty or too long"; return 1; }
+  if ((n < 128)); then varint=$(printf '\\x%02x' "$n")
+  else varint=$(printf '\\x%02x\\x%02x' $(((n & 127) | 128)) $((n >> 7))); fi
+  m=$((1 + ${#varint} / 4 + n))   # protobuf message: tag 0x0a, length, bytes
+  f=$(mktemp) || return 1
+  # gRPC frame: no compression, 4-byte big-endian length, then the message.
+  printf '%b' "\\x00$(printf '\\x%02x\\x%02x\\x%02x\\x%02x' $((m >> 24 & 255)) $((m >> 16 & 255)) $((m >> 8 & 255)) $((m & 255)))\\x0a${varint}" > "$f"
+  printf '%s' "$cmd" >> "$f"
+  status=$(curl -s --max-time 5 --http2-prior-knowledge -H 'content-type: application/grpc' -H 'te: trailers' \
+             --data-binary @"$f" -D - -o /dev/null "http://127.0.0.1:${IFACE_PORT}/kyber_interface.Common/RunCommand" |
+           tr -d '\r' | awk -F': ' 'tolower($1) == "grpc-status" { s = $2 } tolower($1) == "grpc-message" { m = $2 }
+                                    END { if (s != "") print s (m != "" ? " " m : "") }')
+  rm -f "$f"
+  if [[ -z "$status" ]]; then
+    warn "The game console isn't reachable yet (the game may still be starting)."; return 1
+  elif [[ "${status%% *}" != 0 ]]; then
+    warn "The game console refused the command (gRPC status ${status})."; return 1
+  fi
+}
+
+console_help() {
+  log "Console: lines you type go to the game console. Some KYBER commands:"
+  log "  Kyber.Broadcast <message>        message to every player"
+  log "  Kyber.LoadLevel <level> <mode>   change the map, e.g. S5_1/Levels/MP/Geonosis_01/Geonosis_01 HeroesVersusVillains"
+  log "  Kyber.ShuffleTeams, Kyber.FullTeamSwap, Kyber.SetTeam <player> <team>"
+  log "  stop                             warn the players and shut down cleanly (the panel's Stop does the same)"
+}
+
+STOPPING=0
+stop_server() {
+  local wineserver
+  ((STOPPING)) && return 0
+  STOPPING=1
+  log "Stopping the server ..."
+  if kyber_command "Kyber.Broadcast ${KYBER_STOP_MESSAGE:-The server is shutting down.}" 2>/dev/null; then
+    sleep "${KYBER_STOP_DELAY:-3}"
+  fi
+  # Ask the game to close as Windows would (no /f), then wait for kyber_cli, which exits
+  # once the game has.
+  WINEDEBUG=-all timeout 15 "$WINE_BIN" taskkill /im starwarsbattlefrontii.exe >/dev/null 2>&1
+  for _ in $(seq 1 15); do kill -0 "$KPID" 2>/dev/null || break; sleep 1; done
+  # Still running: end the Wine session. wineserver saves the prefix's registry on SIGTERM.
+  wineserver="$(dirname "$WINE_BIN")/wineserver"
+  if kill -0 "$KPID" 2>/dev/null; then
+    log "The game didn't close on its own; ending its Wine session."
+    "$wineserver" -k15 2>/dev/null
+    for _ in $(seq 1 15); do kill -0 "$KPID" 2>/dev/null || break; sleep 1; done
+  fi
+  kill -0 "$KPID" 2>/dev/null && { kill -TERM "$KPID" 2>/dev/null; sleep 3; kill -KILL "$KPID" 2>/dev/null; }
+  wait "$KPID" 2>/dev/null
+  timeout 20 "$wineserver" -w 2>/dev/null
+  [[ -n "${RELAY_PID:-}" ]] && kill "$RELAY_PID" 2>/dev/null
+  log "Server stopped."
+  exit 0
+}
+# The trap only sets a flag; the loop below runs stop_server. (A handler that runs inside
+# "read -t" is cut off when the read's timeout fires.)
+STOP_REQUESTED=0
+trap 'STOP_REQUESTED=1' INT TERM
+
+log "Starting KYBER server '${KYBER_SERVER_NAME}' (type 'help' in the console for commands)"
 cd /opt/kyber || fail "/opt/kyber missing"
-exec "${args[@]}"
+"${args[@]}" </dev/null &
+KPID=$!
+
+STDIN_OPEN=1
+while kill -0 "$KPID" 2>/dev/null; do
+  ((STOP_REQUESTED)) && stop_server
+  if ((STDIN_OPEN)); then
+    if IFS= read -r -t 1 line; then
+      line=${line%$'\r'}
+      line="${line#"${line%%[![:space:]]*}"}"; line="${line%"${line##*[![:space:]]}"}"
+      case "${line,,}" in
+        "") ;;
+        stop | quit | exit | end) stop_server ;;
+        help | "?") console_help ;;
+        *) kyber_command "$line" ;;
+      esac
+    elif (($? <= 128)); then
+      STDIN_OPEN=0   # no console attached (EOF)
+    fi
+  else
+    sleep 1 & wait $!
+  fi
+done
+((STOP_REQUESTED)) && stop_server
+wait "$KPID"; rc=$?
+[[ -n "${RELAY_PID:-}" ]] && kill "$RELAY_PID" 2>/dev/null
+exit "$rc"
