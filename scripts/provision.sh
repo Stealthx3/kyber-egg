@@ -73,6 +73,12 @@ services:
       APP_ENV: "production"
       MAIL_DRIVER: "log"
       XDG_DATA_HOME: /pelican-data
+# Wings creates its own network on Docker's second default range; the panel must not take that first.
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.30.0.0/16
 volumes:
   pelican-data:
   pelican-logs:

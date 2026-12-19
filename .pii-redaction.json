@@ -12,7 +12,8 @@
     "getty@tty1.service",
     "serial-getty@ttyS0.service",
     "container.",
-    "container.image"
+    "container.image",
+    "172.30.0.0"
   ],
   "skip": [
     "kyber-pelican/**"

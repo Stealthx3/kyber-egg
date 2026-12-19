@@ -6,6 +6,8 @@ set -uo pipefail
 
 SERVER=/mnt/server
 PROGRESS_INTERVAL=5   # seconds between progress lines
+STALL_LIMIT=90        # give up on a download pass after this many seconds without data from EA
+SETUP_LIMIT=900       # the same for the game's own setup program (it normally needs seconds)
 
 # Headings, so the console always shows what the installer is doing.
 stage() { printf '\n\033[1;36m==== %s ====\033[0m\n' "$*"; }
@@ -75,9 +77,11 @@ download_unfinished() {
 # the speed, kyber_cli's own percentage when it has one, and any new messages.
 human() { numfmt --to=iec-i --suffix=B --format='%.1f' "$1" 2>/dev/null || echo "${1}B"; }
 clock() { printf '%02d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
+# Bytes this container has received, from every network interface but the loopback.
+received_bytes() { awk -F'[: ]+' 'NR > 2 { sub(/^ +/, ""); if ($1 != "lo") n += $2 } END { printf "%.0f", n }' /proc/net/dev; }
 disk_bytes() { local k; k=$(du -sk "$1" 2>/dev/null | cut -f1); echo $((${k:-0} * 1024)); }
 
-DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_BUILD=""
+DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_SETUP="" DL_BUILD=""
 # Print kyber_cli's new complete lines, without its redrawn progress line or colour codes.
 # Notes the first "Error when downloading" in DL_FAILED: kyber_cli logs it but keeps running.
 flush_download_log() {
@@ -101,60 +105,113 @@ flush_download_log() {
     [[ -z "$DL_FAILED" && "$line" == *"Error when downloading"* ]] && DL_FAILED=$SECONDS
     # A single failed file doesn't stop kyber_cli, which then still reports success.
     case "$line" in
+      *"- Ele: ZipFileEntry"* | *"to install the game executable Kyber needs"* | "reg: The operation completed"* | *"GetFileVersionInfoSizeExW HACK"*) continue ;;
       *"Downloader error"* | *"File download failed"* | *"Failed to download ("*)
         DL_BAD_FILES=$((DL_BAD_FILES + 1))
         echo "  > A connection to EA dropped (${DL_BAD_FILES} so far). The check after this pass finds the damaged file and downloads it again."
         continue ;;
-      *"running touchup"*) echo "  > All downloads of this pass are done. Running the game's own setup program ..."; continue ;;
+      *"running touchup"*) DL_SETUP=$SECONDS
+        echo "  > All downloads of this pass are done. Running the game's own setup program ..."; continue ;;
       *"Installation finished"*) DL_FINISHED=$SECONDS ;;
     esac
     [[ "$line" == *"Installing game build "* ]] && DL_BUILD=${line##*Installing game build }
     [[ -n "${line//[[:space:]]/}" ]] && echo "  > $line"
-  done < <(printf '%s' "$chunk" | tr '\r' '\n')
+    # kyber_cli writes a message right behind its progress line; put each on a line of its own.
+  done < <(printf '%s' "$chunk" | tr '\r' '\n' | sed -E 's/\[20[0-9]{2}-[0-9]{2}-[0-9]{2} [0-9:]{8}\] \[/\n&/g')
 }
+
+# Wings limits an install container to about 1 GB of memory, and downloaded data that still has to be
+# written to the disk counts. When EA sends faster than the disk writes, the kernel would kill
+# kyber_cli and every file in progress would be lost. So pause it whenever that backlog reaches a
+# third of the limit, until the disk has caught up.
+PAUSED=/tmp/kyber-paused
+memory_guard() {
+  local pid=$1 limit stat backlog
+  if [[ -r /sys/fs/cgroup/memory.max ]]; then
+    limit=$(cat /sys/fs/cgroup/memory.max) stat=/sys/fs/cgroup/memory.stat
+  elif [[ -r /sys/fs/cgroup/memory/memory.limit_in_bytes ]]; then
+    limit=$(cat /sys/fs/cgroup/memory/memory.limit_in_bytes) stat=/sys/fs/cgroup/memory/memory.stat
+  fi
+  # No limit, or more than 64 GB: nothing to guard.
+  [[ "${limit:-max}" =~ ^[0-9]+$ ]] && ((${#limit} < 18 && limit < 68719476736)) && [[ -r "$stat" ]] || return 0
+  while kill -0 "$pid" 2>/dev/null; do
+    backlog=$(awk '$1 ~ /^(file_dirty|file_writeback|total_dirty|total_writeback)$/ { n += $2 } END { printf "%.0f", n }' "$stat")
+    if [[ ! -e "$PAUSED" ]] && ((backlog > limit / 3)); then
+      touch "$PAUSED"; kill -STOP "$pid" 2>/dev/null
+    elif [[ -e "$PAUSED" ]] && ((backlog < limit / 8)); then
+      kill -CONT "$pid" 2>/dev/null; rm -f "$PAUSED"
+    fi
+    sleep 0.2
+  done
+  rm -f "$PAUSED"
+}
+# A paused process only acts on a stop request once it continues.
+end_process() { kill "$1" 2>/dev/null; kill -CONT "$1" 2>/dev/null; }
 
 # download_game TOKEN
 download_game() {
-  local pid rc start now bytes last_bytes last_t rate frac bp pct_txt moved ended=""
-  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_BUILD=""
+  local pid rc start now bytes last_t rx_mark rate frac bp pct_txt idle idle_since rx last_rx bp0="" t0=0 ended=""
+  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_SETUP="" DL_BUILD=""
   # Run with the server's Wine runtime and prefix: after the files, Maxima runs the
   # game's installer steps ("touchup") in Wine.
   /usr/local/bin/kyber-server --with-wine /opt/kyber/kyber_cli download_game -p "$GAME_DIR" -t "$1" >"$DL_LOG" 2>&1 </dev/null &
   pid=$!
-  start=$SECONDS last_t=$SECONDS moved=$SECONDS last_bytes=$(disk_bytes "$GAME_DIR")
+  rm -f "$PAUSED"; memory_guard "$pid" &
+  start=$SECONDS last_t=$SECONDS idle_since=$SECONDS last_rx=$(received_bytes) rx_mark=$last_rx
   while kill -0 "$pid" 2>/dev/null; do
     sleep "$PROGRESS_INTERVAL" & wait $! 2>/dev/null
     flush_download_log
     kill -0 "$pid" 2>/dev/null || break
     if [[ -n "$DL_FAILED" ]] && ((SECONDS - DL_FAILED >= 15)); then
       echo "kyber_cli reported an error and is still running; stopping it."
-      kill "$pid" 2>/dev/null
+      end_process "$pid"
       break
     fi
     # After a dropped connection kyber_cli's byte count never matches again, so it waits forever
     # although everything has run.
     if [[ -n "$DL_FINISHED" ]] && ((SECONDS - DL_FINISHED >= 15)); then
-      ended=yes; kill "$pid" 2>/dev/null; break
-    fi
-    if ((SECONDS - moved >= 1200)); then
-      echo "No progress for 20 minutes; stopping kyber_cli."
-      DL_BAD_FILES=$((DL_BAD_FILES + 1)); ended=yes; kill "$pid" 2>/dev/null; break
+      ended=yes; end_process "$pid"; break
     fi
     now=$SECONDS bytes=$(disk_bytes "$GAME_DIR")
-    rate=$(((bytes - last_bytes) / ((now - last_t) > 0 ? (now - last_t) : 1)))
+    rx=$(received_bytes)
+    rate=$(((rx - last_rx) / ((now - last_t) > 0 ? (now - last_t) : 1)))
     ((rate < 0)) && rate=0
-    [[ "$bytes $DL_PCT" != "${DL_LAST:-}" ]] && moved=$now
-    DL_LAST="$bytes $DL_PCT"
+    if [[ -n "$DL_SETUP" ]]; then
+      echo "[setup    $(clock $((now - DL_SETUP)))] The game's own setup program is running; nothing is being downloaded."
+      if ((now - DL_SETUP >= SETUP_LIMIT)); then
+        echo "The setup program has not finished after $((SETUP_LIMIT / 60)) minutes; stopping it."
+        end_process "$pid"; DL_FAILED=$now; break
+      fi
+      last_t=$now last_rx=$rx
+      continue
+    fi
+    # kyber_cli has no timeout: when a connection to EA goes silent without closing, it waits for
+    # that file forever. Its percentage can even say 100% then, because it counts the bytes of a
+    # dropped connection twice. So watch what really arrives (1 MiB allows for other traffic).
+    if ((rx - rx_mark >= 1048576)) || [[ -e "$PAUSED" ]]; then rx_mark=$rx idle_since=$now; fi
+    idle=$((now - idle_since))
+    if ((idle >= STALL_LIMIT)); then
+      echo "No data from EA for ${idle} seconds: a connection hangs, so some files are not finished. Stopping this pass;"
+      echo "the check that follows finds those files, and only they are downloaded again."
+      DL_BAD_FILES=$((DL_BAD_FILES + 1)); ended=yes; end_process "$pid"; break
+    fi
     pct_txt="kyber_cli has not reported a percentage yet"
     if [[ -n "$DL_PCT" ]]; then
-      pct_txt="kyber_cli: ${DL_PCT}%"
+      pct_txt="${DL_PCT}%"
       # Percentage in hundredths (12.34% -> 1234), so the estimate doesn't jump at each whole percent.
       frac="${DL_PCT#*.}"; [[ "$DL_PCT" == *.* ]] || frac=0
       frac="${frac}00"; bp=$((10#${DL_PCT%%.*} * 100 + 10#${frac:0:2}))
-      ((bp > 0 && bp < 10000)) && pct_txt+=", about $(clock $(((now - start) * (10000 - bp) / bp))) left"
+      if ((bp >= 10000)); then pct_txt="almost done, finishing the last files"
+      else
+        # Files that were already there count at once: estimate from what this pass added since.
+        [[ -z "$bp0" ]] && bp0=$bp t0=$now
+        ((bp > bp0)) && pct_txt+=", about $(clock $(((now - t0) * (10000 - bp) / (bp - bp0)))) left"
+      fi
     fi
-    echo "[download $(clock $((now - start)))] $(human "$bytes") on disk, $(human "$rate")/s, ${pct_txt}"
-    last_t=$now last_bytes=$bytes
+    [[ -e "$PAUSED" ]] && pct_txt+="; paused for a moment, the disk is still writing"
+    ((idle >= 10)) && pct_txt+="; WAITING: no data from EA for ${idle}s (giving up on this pass at ${STALL_LIMIT}s)"
+    echo "[download $(clock $((now - start)))] $(human "$bytes") on disk, receiving $(human "$rate")/s, ${pct_txt}"
+    last_t=$now last_rx=$rx
   done
   wait "$pid" 2>/dev/null; rc=$?
   [[ -n "$ended" ]] && rc=0
@@ -253,6 +310,7 @@ game_zip_url() {
 # downloaded, 2: the checksums can't be read.
 verify_game() {
   local url rc
+  echo "[verify] Asking EA for the list of game files and their checksums ..."
   url=$(game_zip_url "$1") || { echo "EA's file list could not be read, so the checksums can't be checked."; return 2; }
   KYBER_ZIP_URL="$url" python3 -I "$VERIFY_PY" "$GAME_DIR" "$PROGRESS_INTERVAL"; rc=$?
   ((rc == 0 || rc == 1)) && return "$rc"
@@ -363,8 +421,9 @@ def main():
             todo.append((e, st))
 
     total = sum(e.file_size for e, _ in todo)
-    say(f"[verify] EA lists {len(entries)} files ({size(sum(e.file_size for e in entries))}). "
-        f"Checking {len(todo)} file(s) on disk ({size(total)}) against EA's checksums; nothing is downloaded in this step.")
+    say(f"[verify] EA lists {len(entries)} files ({size(sum(e.file_size for e in entries))}).")
+    if todo:
+        say(f"[verify] Checking {len(todo)} file(s) on disk ({size(total)}) against EA's checksums; nothing is downloaded in this step.")
     start = last = time.monotonic()
     done = last_done = 0
 
@@ -389,7 +448,8 @@ def main():
             known[e.filename] = stamp(st, e)
         else:
             wrong.append((e, "wrong content"))
-    progress(len(todo))
+    if todo:
+        progress(len(todo))
     with open(CACHE, "w") as f:
         json.dump(known, f)
 
@@ -428,7 +488,7 @@ PY
 # compares sizes, and it retries a dropped connection by appending to the half-written file.
 # Even when nothing is missing one pass runs, for the game's own setup program.
 download_until_complete() {
-  local pass written check
+  local pass written check rc
   stage "STEP 3 of 4: VERIFYING THE GAME FILES ON DISK"
   if [[ -z "$(find "$GAME_DIR" -type f ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -print -quit)" ]]; then
     echo "The game folder is empty, so there is nothing to check yet."
@@ -440,7 +500,15 @@ download_until_complete() {
     if ((pass == 1)); then stage "STEP 4 of 4: DOWNLOADING MISSING GAME FILES"
     else stage "STEP 4 of 4: DOWNLOADING AGAIN (pass ${pass}, only what was missing or damaged)"; fi
     start_pass
-    download_game "$1" || return 1
+    download_game "$1"; rc=$?
+    if ((rc == 137)); then
+      # Killed by the kernel. Wings limits an install container to 1 GB by default, and data waiting
+      # to be written to a slow disk counts. The finished files are fine, so carry on.
+      echo "kyber_cli was killed, most likely because the install container reached its memory limit (the disk can't"
+      echo "keep up with the download). Continuing with what is missing. If this keeps happening, raise"
+      echo "'installer_limits: memory' in the Wings config, or the server's own memory limit."
+      sync -f "$GAME_DIR"; DL_BAD_FILES=$((DL_BAD_FILES + 1))
+    elif ((rc != 0)); then return 1; fi
     stage "STEP 4 of 4: VERIFYING THE DOWNLOAD (after pass ${pass})"
     written=$(files_written)
     verify_game "$1"; check=$?
@@ -457,8 +525,8 @@ download_until_complete() {
 # 3. Game files -----------------------------------------------------------------
 if [[ -z "$EA_LOGIN" ]]; then
   if [[ -n "${EA_TOKEN:-}" ]]; then
-    stage "NOT REINSTALLED: EA REFUSED THE LOGIN"
-    echo "EA did not accept the login. EA tokens expire quickly: run 'kyber_cli get_ea_token' again,"
+    stage "NOT REINSTALLED: THE EA LOGIN DID NOT WORK"
+    echo "The reason is in step 2 above. EA tokens expire quickly: run 'kyber_cli get_ea_token' again,"
     echo "paste the new token into 'EA Token' and reinstall right away. No game files were changed."
     exit 1
   elif download_unfinished; then

@@ -330,14 +330,26 @@ has_saved_login() { [[ -f "$AUTH_FILE" ]] && grep -Eq '^refresh_token = "[^"]+"'
 
 # run_patch_game saved|token
 run_patch_game() {
-  local work out rc line
+  local work out rc line pid size last="" idle=0 n=0
+  stalled=0
   # patch_game stages the exe in the temp folder, and Wings' /tmp holds only 100 MB.
   work="$(mktemp -d "${SERVER_ROOT}/.kyber-patch.XXXXXX")" || return 1
   out="$work/log"
   local -a login=(env -u MAXIMA_CREDENTIALS -u EA_TOKEN)
   [[ "$1" == token ]] && login=(env -u EA_TOKEN MAXIMA_CREDENTIALS="$EA_TOKEN")
-  (cd /opt/kyber && TMPDIR="$work" timeout -k 10 1800 "${login[@]}" ./kyber_cli patch_game --game-path "$GAME_DIR") >"$out" 2>&1 </dev/null
-  rc=$?
+  # kyber_cli has no timeout of its own, so a silent connection to EA would hang here for good. The
+  # file is about 70 MB; show its progress, and stop when nothing has arrived for 90 seconds.
+  (cd /opt/kyber && TMPDIR="$work" exec "${login[@]}" ./kyber_cli patch_game --game-path "$GAME_DIR") >"$out" 2>&1 </dev/null &
+  pid=$!
+  while kill -0 "$pid" 2>/dev/null; do
+    sleep 1; n=$((n + 1))
+    size=$(du -sk "$work" 2>/dev/null | cut -f1)
+    if [[ "$size" != "$last" ]]; then last=$size idle=0; else idle=$((idle + 1)); fi
+    ((n % 5 == 0)) && kill -0 "$pid" 2>/dev/null &&
+      echo "  [exe $((n / 60))m$((n % 60))s] $((${size:-0} / 1024)) MiB received$( ((idle >= 10)) && echo "; WAITING: no data from EA for ${idle}s (giving up at 90s)")"
+    ((idle >= 90)) && { echo "  No data from EA for 90 seconds; stopping this attempt."; kill -KILL "$pid" 2>/dev/null; stalled=1; break; }
+  done
+  wait "$pid" 2>/dev/null; rc=$?
   # Only kyber_cli's own messages: no backtraces, and no URLs or tokens (its errors quote them).
   # shellcheck disable=SC2016
   while IFS= read -r line; do
@@ -363,15 +375,19 @@ patch_game() {
     if [[ "$(cat "$used" 2>/dev/null)" == "$sum" ]]; then order+=(token); else order=(token "${order[@]}"); fi
   fi
   ((${#order[@]})) || { warn "no EA login yet: EA Token is empty and none was saved earlier."; return 1; }
+  # A login whose download hung is tried again, up to three times in all.
   for how in "${order[@]}"; do
-    if [[ "$how" == token ]]; then log "Checking KYBER's game executable (logging in with the EA Token) ..."
-    else log "Checking KYBER's game executable (using the saved EA login) ..."; fi
-    if run_patch_game "$how" && [[ -f "$GAME_EXE" ]]; then
-      EA_LOGIN="$how"
-      [[ "$how" == token ]] && echo "$sum" > "$used"
-      wanted_exe_build > "${GAME_EXE}.build"
-      return 0
-    fi
+    for _ in 1 2 3; do
+      if [[ "$how" == token ]]; then log "Checking KYBER's game executable (logging in with the EA Token) ..."
+      else log "Checking KYBER's game executable (using the saved EA login) ..."; fi
+      if run_patch_game "$how" && [[ -f "$GAME_EXE" ]]; then
+        EA_LOGIN="$how"
+        [[ "$how" == token ]] && echo "$sum" > "$used"
+        wanted_exe_build > "${GAME_EXE}.build"
+        return 0
+      fi
+      ((stalled)) || break
+    done
   done
   return 1
 }
