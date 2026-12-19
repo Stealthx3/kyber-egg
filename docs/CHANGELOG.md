@@ -6,13 +6,16 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Fixed (EA's December 2026 game update; tested with a stand-in for kyber_cli, not yet with a real EA login)
 - The server no longer started after EA's update of Battlefront II and KYBER 2.0.0-beta10.3. KYBER now runs its own build of the game's executable, `kyber_starwarsbattlefrontii.exe`, and needs current game files; the yolk still carried the older KYBER and started the stock exe. The launcher installs that executable with `kyber_cli patch_game`, starts it, and replaces it when a KYBER release asks for another build.
-- A reinstall now updates the game. Maxima only compares file sizes, so the installer first removes everything but the `.cas` archives; Force Game Download = 1 deletes all game files first (before, it changed nothing for files already there).
+- A reinstall now really repairs and updates the game: it checks every file against the CRC-32 in EA's download index, deletes the wrong ones and downloads exactly those, and checks again afterwards. Maxima itself only compares file sizes, so damaged or changed files of the same size were kept. Files that left the game are removed from `Data` and `Patch`. If the index can't be read, the installer falls back to file sizes and says so.
+- Force Game Download = 1 deletes all game files and the Wine prefix first (before, it changed nothing for files already there).
+- A reinstall without an EA login left an existing game untouched but reported success. It now fails with `NOT REINSTALLED`.
 - A download with failed files no longer counts as finished, and the server refuses to start on half-updated files.
 - A dropped connection during the game download ("Downloader error ... IncompleteBody") left a damaged file, and the install then hung near 100%. Maxima retries by appending to the half-written file and still reports success. The installer now repeats the download until a pass has nothing left to fetch, fetching only the affected files again, and ends kyber_cli when it no longer exits by itself.
 - After a failed install the files stayed owned by root, so a server that worked before could no longer start.
 - Wine's `XDG_RUNTIME_DIR is invalid or not set` message is gone (it was harmless).
 
 ### Added
+- The installer shows its four steps as headings, and verification has its own progress lines: checked and total size, speed, percentage, files, damaged files and time left.
 - One EA Token is enough: the launcher turns it into a saved EA login that renews itself.
 - `tools/build-yolk.sh` and a workflow that rebuilds the image when KYBER releases a new server image. The build stops if KYBER changes how its server is started.
 - Console warnings when the image is older than KYBER's, and when KYBER rejects the server's game version.

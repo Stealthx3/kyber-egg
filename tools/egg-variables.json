@@ -34,7 +34,7 @@
    "description": "Folder holding Battlefront II (starwarsbattlefrontii.exe at its root)."},
   {"name": "Force Game Download", "env_variable": "FORCE_GAME_DOWNLOAD", "default_value": "0", "user_editable": true,
    "rules": ["required", "boolean"],
-   "description": "A reinstall always updates the game, downloading only what changed. 1 = delete the game folder's files and download everything again (about 100 GB)."},
+   "description": "A reinstall always checks every game file against EA's checksums and downloads only what is missing or wrong. 1 = delete the game folder's files and the Wine prefix first, and download everything again (about 100 GB)."},
   {"name": "Wine Runtime", "env_variable": "WINE_RUNTIME", "default_value": "proton-ge", "user_editable": true,
    "rules": ["required", "string", "in:wine,wine-ge,proton,proton-ge,proton-cachyos"],
    "description": "proton-ge (default, GE-Proton), wine-ge (KYBER's upstream choice), wine (WineHQ / Kron4ek), proton (UMU-Proton) or proton-cachyos."},

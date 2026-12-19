@@ -27,3 +27,4 @@ add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason
 - **2026-12-18** · decision · Reinstall updates the game and removes every file but the .cas archives first — _why:_ Maxima compares only file sizes, so changed files of the same size would be kept
 - **2026-12-18** · decision · Rebuild the yolk by a scheduled workflow; the build stops when KYBER's entrypoint changes — _why:_ owner asked for a lasting fix; the December 2026 update changed the start procedure unnoticed
 - **2026-12-18** · approval · Publish the update for EA's December 2026 game update: push to main, replace the :latest and :installer images — _why:_ the published version can't start a server since that update; real-game test follows on the owner's server
+- **2026-12-18** · decision · A reinstall checks every game file against the CRC-32 in EA's zip index instead of trusting file sizes — _why:_ a damaged archive of the right size survived a reinstall

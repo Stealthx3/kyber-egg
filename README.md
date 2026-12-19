@@ -71,12 +71,13 @@ Three things have to match: the game files, KYBER (in the yolk image) and the ga
 | What changed | What to do |
 |---|---|
 | KYBER released a new version | Restart the server once the image is rebuilt (the workflow checks every 6 hours). Wings pulls the new image, and the launcher fetches a new game executable if that KYBER version asks for one. |
-| EA updated Battlefront II | **Reinstall** the server. It updates the game in place: the large `.cas` archives whose size is unchanged are kept. |
+| EA updated Battlefront II | **Reinstall** the server. It checks every game file against EA's checksums and downloads only what is missing, damaged or outdated. |
 | The console asks for an EA login | Paste a fresh EA Token (`kyber_cli get_ea_token`) and reinstall right away. |
 
 - **EA login:** the email and password only start the game; EA's download service needs a token. The first EA Token is turned into a saved login (`.local/share/maxima/auth.toml`) that renews itself and is used at least once a day when the server starts. How long EA keeps an unused login valid isn't documented.
 - **Interrupted updates:** the server refuses to start on half-updated files. Reinstall to continue.
-- **Doubtful game files:** Maxima only compares file sizes. Set **Force Game Download** to 1 and reinstall to delete the game folder's files and download everything again.
+- **What a reinstall shows:** four headed steps (Wine, EA login, verifying, downloading). `[verify ...]` lines mean files on disk are being checked and nothing is downloaded; `[download ...]` lines are the download. Every download is verified afterwards, and only `RESULT: all ... files match EA's checksums` ends a good install. Without an EA login the install stops with `NOT REINSTALLED`.
+- **Starting over:** set **Force Game Download** to 1 and reinstall to delete the game folder's files and the Wine prefix, and download everything again.
 - **When KYBER changes how its server starts**, the image build stops on purpose and GitHub emails the repository owner, because the launcher then needs a review. The previous image stays in place. The launcher also warns in the console when its image is older than KYBER's.
 - `XDG_RUNTIME_DIR is invalid or not set` in an older console log is a harmless Wine message, not the reason a server fails to start.
 

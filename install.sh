@@ -5,7 +5,10 @@
 set -uo pipefail
 
 SERVER=/mnt/server
-PROGRESS_INTERVAL=5   # seconds between download progress lines
+PROGRESS_INTERVAL=5   # seconds between progress lines
+
+# Headings, so the console always shows what the installer is doing.
+stage() { printf '\n\033[1;36m==== %s ====\033[0m\n' "$*"; }
 
 # The running server sees these files at /home/container, and Maxima writes absolute
 # paths into its Wine prefix (HOME is /home/container in the image). Point
@@ -100,8 +103,9 @@ flush_download_log() {
     case "$line" in
       *"Downloader error"* | *"File download failed"* | *"Failed to download ("*)
         DL_BAD_FILES=$((DL_BAD_FILES + 1))
-        echo "  > A connection to EA dropped (${DL_BAD_FILES} so far); the affected file is downloaded again after this pass."
+        echo "  > A connection to EA dropped (${DL_BAD_FILES} so far). The check after this pass finds the damaged file and downloads it again."
         continue ;;
+      *"running touchup"*) echo "  > All downloads of this pass are done. Running the game's own setup program ..."; continue ;;
       *"Installation finished"*) DL_FINISHED=$SECONDS ;;
     esac
     [[ "$line" == *"Installing game build "* ]] && DL_BUILD=${line##*Installing game build }
@@ -163,6 +167,11 @@ download_game() {
 
 # 1. Wine runtime and prefix ----------------------------------------------------------
 # The game download needs them (see download_game), and the first boot is faster with them.
+if [[ "${FORCE_GAME_DOWNLOAD:-0}" == "1" && -d "${MAXIMA_DIR}/wine/prefix" ]]; then
+  echo "Force Game Download is 1: starting with a new Wine prefix."
+  rm -rf "${MAXIMA_DIR:?}/wine/prefix"
+fi
+stage "STEP 1 of 4: PREPARING WINE"
 echo "Preparing the Wine runtime (${WINE_RUNTIME:-proton-ge} ${WINE_VERSION:-bundled}) and Maxima's Wine prefix ..."
 /usr/local/bin/kyber-server --with-wine || echo "Wine preparation failed; the server will retry on boot."
 
@@ -172,6 +181,7 @@ echo "Preparing the Wine runtime (${WINE_RUNTIME:-proton-ge} ${WINE_VERSION:-bun
 AUTH_FILE="${MAXIMA_DIR}/auth.toml"
 # Left over when an install is stopped during the download: the login that can be renewed (see below).
 [[ -f "${AUTH_FILE}.keep" ]] && mv -f "${AUTH_FILE}.keep" "$AUTH_FILE"
+stage "STEP 2 of 4: EA LOGIN AND KYBER'S GAME EXECUTABLE"
 EA_LOGIN=""
 while IFS= read -r line; do
   case "$line" in KYBER_EA_LOGIN=*) EA_LOGIN=${line#*=} ;; *) echo "$line" ;; esac
@@ -189,12 +199,8 @@ saved_access_token() {
 # Maxima only compares file sizes, so on its own it keeps a file whose content changed but whose
 # size did not. Remove what would be missed: everything except the .cas archives (about 1 GB each,
 # whose size does change), so an update doesn't download the whole game again.
+# (Only used when EA's checksums can't be read; see verify_game.)
 remove_outdated_files() {
-  if [[ "${FORCE_GAME_DOWNLOAD:-0}" == "1" ]]; then
-    echo "Force Game Download is 1: removing the old game files first."
-    find "$GAME_DIR" -mindepth 1 ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
-    return
-  fi
   [[ -e "$UNFINISHED" ]] && remove_rewritten_files
   find "$GAME_DIR" -type f ! -name '*.cas' ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
 }
@@ -221,26 +227,237 @@ remove_rewritten_files() {
 # Game data written since the current pass began.
 files_written() { find "$GAME_DIR" -type f -newer "$UNFINISHED" \( -path "$GAME_DIR/Data/*" -o -path "$GAME_DIR/Patch/*" -o -path "$STOCK_EXE" \) | wc -l; }
 
-# Download, then repeat until a pass has nothing left to fetch. Maxima retries a dropped connection
-# by appending to the half-written file, and then reports success; the next pass sees the wrong
-# size and downloads that file again.
+# EA's download is one large zip file, and its index holds the size and CRC-32 of every game file.
+# This prints the zip's address: kyber_cli logs it in debug mode before it downloads anything. It
+# runs with an empty folder and its own Maxima folder, and is stopped as soon as the address is
+# there. The address is signed, so it is never shown.
+game_zip_url() {
+  local work pid url=""
+  work=$(mktemp -d "${SERVER}/.kyber-probe.XXXXXX") || return 1
+  mkdir "$work/game"
+  (cd /opt/kyber && XDG_DATA_HOME="$work/data" exec ./kyber_cli --debug --verbose download_game -p "$work/game" -t "$1") >"$work/log" 2>&1 </dev/null &
+  pid=$!
+  for _ in $(seq 1 600); do
+    url=$(grep -aoE 'URL: https?://[^ ]+' "$work/log" | head -n1 | cut -d' ' -f2)
+    [[ -n "$url" ]] && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  kill -KILL "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  rm -rf "$work"
+  [[ -n "$url" ]] && printf '%s' "$url"
+}
+
+# verify_game TOKEN: compare every game file with EA's checksums and delete the wrong ones, so the
+# next download pass fetches exactly those. 0: all files are right, 1: something has to be
+# downloaded, 2: the checksums can't be read.
+verify_game() {
+  local url rc
+  url=$(game_zip_url "$1") || { echo "EA's file list could not be read, so the checksums can't be checked."; return 2; }
+  KYBER_ZIP_URL="$url" python3 -I "$VERIFY_PY" "$GAME_DIR" "$PROGRESS_INTERVAL"; rc=$?
+  ((rc == 0 || rc == 1)) && return "$rc"
+  return 2
+}
+VERIFY_PY=$(mktemp /tmp/kyber-verify.XXXXXX)
+cat > "$VERIFY_PY" <<'PY'
+import io, json, os, sys, time, urllib.request, zipfile, zlib
+
+game, interval = sys.argv[1], float(sys.argv[2])
+url = os.environ.pop("KYBER_ZIP_URL")
+CACHE = "/tmp/kyber-verified.json"   # files already found right in this install
+
+
+def say(text):
+    print(text, flush=True)
+
+
+def size(n):
+    for unit in ("B", "KiB", "MiB", "GiB"):
+        if n < 1024 or unit == "GiB":
+            return f"{n:.0f}{unit}" if unit == "B" else f"{n:.1f}{unit}"
+        n /= 1024
+
+
+def clock(s):
+    s = int(s)
+    return f"{s // 3600:02d}:{s % 3600 // 60:02d}:{s % 60:02d}"
+
+
+class Remote(io.RawIOBase):
+    """The zip on EA's server, read by range requests (zipfile only needs its index)."""
+
+    def __init__(self):
+        with self.ask(urllib.request.Request(url, method="HEAD")) as r:
+            self.length = int(r.headers["Content-Length"])
+        self.pos = 0
+
+    def ask(self, request):
+        for attempt in range(5):
+            try:
+                return urllib.request.urlopen(request, timeout=60)
+            except OSError:
+                if attempt == 4:
+                    raise
+                time.sleep(2)
+
+    def seekable(self):
+        return True
+
+    def readable(self):
+        return True
+
+    def tell(self):
+        return self.pos
+
+    def seek(self, offset, whence=0):
+        self.pos = offset + (0, self.pos, self.length)[whence]
+        return self.pos
+
+    def read(self, n=-1):
+        end = self.length if n is None or n < 0 else min(self.length, self.pos + n)
+        if end <= self.pos:
+            return b""
+        for attempt in range(5):
+            req = urllib.request.Request(url, headers={"Range": f"bytes={self.pos}-{end - 1}"})
+            with self.ask(req) as r:
+                if r.status != 206:
+                    raise OSError("no range support")
+                try:
+                    data = r.read()
+                except OSError:
+                    data = b""
+            if len(data) == end - self.pos:
+                self.pos = end
+                return data
+        raise OSError("incomplete answer")
+
+
+def main():
+    say("[verify] Reading EA's file list ...")
+    entries = [e for e in zipfile.ZipFile(Remote()).infolist() if not e.is_dir()]
+    if not entries:
+        raise ValueError("empty file list")
+    for e in entries:
+        if e.filename.startswith("/") or ".." in e.filename.split("/"):
+            raise ValueError("unexpected file name")
+    try:
+        with open(CACHE) as f:
+            known = json.load(f)
+    except (OSError, ValueError):
+        known = {}
+
+    def stamp(st, e):
+        return [st.st_size, st.st_mtime_ns, e.CRC]
+
+    wrong, missing, todo = [], [], []
+    for e in entries:
+        path = os.path.join(game, e.filename)
+        try:
+            st = os.stat(path)
+        except FileNotFoundError:
+            missing.append(e)
+            continue
+        if st.st_size != e.file_size:
+            wrong.append((e, "wrong size"))
+        elif known.get(e.filename) != stamp(st, e):
+            todo.append((e, st))
+
+    total = sum(e.file_size for e, _ in todo)
+    say(f"[verify] EA lists {len(entries)} files ({size(sum(e.file_size for e in entries))}). "
+        f"Checking {len(todo)} file(s) on disk ({size(total)}) against EA's checksums; nothing is downloaded in this step.")
+    start = last = time.monotonic()
+    done = last_done = 0
+
+    def progress(n):
+        now = time.monotonic()
+        rate = (done - last_done) / max(now - last, 0.001)
+        pct = 100 * done / total if total else 100
+        left = f", about {clock((total - done) * (now - start) / done)} left" if 0 < done < total else ""
+        say(f"[verify {clock(now - start)}] {size(done)} of {size(total)} checked, {size(rate)}/s, {pct:.2f}%, "
+            f"file {n} of {len(todo)}, {len(wrong)} damaged or outdated{left}")
+        return now, done
+
+    for n, (e, st) in enumerate(todo, 1):
+        crc = 0
+        with open(os.path.join(game, e.filename), "rb") as f:
+            while block := f.read(4 << 20):
+                crc = zlib.crc32(block, crc)
+                done += len(block)
+                if time.monotonic() - last >= interval:
+                    last, last_done = progress(n)
+        if crc == e.CRC:
+            known[e.filename] = stamp(st, e)
+        else:
+            wrong.append((e, "wrong content"))
+    progress(len(todo))
+    with open(CACHE, "w") as f:
+        json.dump(known, f)
+
+    for e, why in wrong[:20]:
+        say(f"  > {why}: {e.filename}")
+    if len(wrong) > 20:
+        say(f"  > ... and {len(wrong) - 20} more")
+    for e, _ in wrong:
+        os.remove(os.path.join(game, e.filename))
+    fetch = missing + [e for e, _ in wrong]
+    if fetch:
+        say(f"[verify] RESULT: {len(entries) - len(fetch)} files are right, {len(wrong)} damaged or outdated, "
+            f"{len(missing)} missing. To download: {size(sum(e.compress_size for e in fetch))}.")
+        return 1
+    # Archives that are no longer part of the game.
+    listed = {e.filename for e in entries}
+    for top in ("Data", "Patch"):
+        for folder, _, names in os.walk(os.path.join(game, top)):
+            for name in names:
+                path = os.path.join(folder, name)
+                if os.path.relpath(path, game) not in listed:
+                    say(f"  > no longer part of the game, removed: {os.path.relpath(path, game)}")
+                    os.remove(path)
+    say(f"[verify] RESULT: all {len(entries)} files match EA's checksums.")
+    return 0
+
+
+try:
+    sys.exit(main())
+except Exception as e:   # never with the address in the message
+    say(f"[verify] The check could not be finished ({type(e).__name__}).")
+    sys.exit(2)
+PY
+
+# Check, download what is missing or wrong, and repeat until every file matches. Maxima itself only
+# compares sizes, and it retries a dropped connection by appending to the half-written file.
+# Even when nothing is missing one pass runs, for the game's own setup program.
 download_until_complete() {
-  local pass written
+  local pass written check
+  stage "STEP 3 of 4: VERIFYING THE GAME FILES ON DISK"
+  if [[ -z "$(find "$GAME_DIR" -type f ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -print -quit)" ]]; then
+    echo "The game folder is empty, so there is nothing to check yet."
+  else
+    verify_game "$1"; check=$?
+    ((check == 2)) && { echo "Falling back to file sizes."; remove_outdated_files; }
+  fi
   for pass in 1 2 3 4 5 6; do
-    ((pass > 1)) && echo "Checking the game files (pass ${pass}) ..."
+    if ((pass == 1)); then stage "STEP 4 of 4: DOWNLOADING MISSING GAME FILES"
+    else stage "STEP 4 of 4: DOWNLOADING AGAIN (pass ${pass}, only what was missing or damaged)"; fi
     start_pass
     download_game "$1" || return 1
+    stage "STEP 4 of 4: VERIFYING THE DOWNLOAD (after pass ${pass})"
     written=$(files_written)
-    if ((DL_BAD_FILES == 0 && written == 0)); then echo "All game files are complete."; return 0; fi
-    ((DL_BAD_FILES)) && remove_rewritten_files
+    verify_game "$1"; check=$?
+    if ((check == 0)); then return 0; fi
+    if ((check == 2)); then
+      if ((DL_BAD_FILES == 0 && written == 0)); then echo "Nothing was left to download, so the files have the right sizes."; return 0; fi
+      ((DL_BAD_FILES)) && remove_rewritten_files
+    fi
   done
-  echo "The connection to EA keeps dropping; some files are still incomplete."
+  echo "Some game files are still wrong after ${pass} passes."
   return 1
 }
 
 # 3. Game files -----------------------------------------------------------------
 if [[ -z "$EA_LOGIN" ]]; then
   if [[ -n "${EA_TOKEN:-}" ]]; then
+    stage "NOT REINSTALLED: EA REFUSED THE LOGIN"
     echo "EA did not accept the login. EA tokens expire quickly: run 'kyber_cli get_ea_token' again,"
     echo "paste the new token into 'EA Token' and reinstall right away. No game files were changed."
     exit 1
@@ -249,26 +466,28 @@ if [[ -z "$EA_LOGIN" ]]; then
     echo "Generate a fresh EA token, paste it into 'EA Token' and reinstall right away to resume it."
     exit 1
   fi
+  if [[ -f "$STOCK_EXE" ]]; then
+    stage "NOT REINSTALLED: NO EA LOGIN"
+    echo "The game files were neither checked nor changed. Run 'kyber_cli get_ea_token', paste the token into"
+    echo "'EA Token' and reinstall right away. (Game files you uploaded yourself can be used without this: just start the server.)"
+    exit 1
+  fi
   echo "Without an EA login the game can't be downloaded or updated. Either:"
   echo "  - run 'kyber_cli get_ea_token', paste the token into 'EA Token' and reinstall right away (it expires quickly), or"
   echo "  - upload an up-to-date Battlefront II install into '${GAME_FOLDER:-battlefront}' over SFTP, with KYBER's"
   echo "    kyber_starwarsbattlefrontii.exe next to starwarsbattlefrontii.exe (the KYBER Launcher puts it there)."
 else
   if [[ "$EA_LOGIN" == token ]]; then DL_TOKEN="$EA_TOKEN"; else DL_TOKEN="$(saved_access_token)"; fi
-  if download_unfinished; then
-    echo "Resuming the unfinished game download in ${GAME_DIR} (finished archives are kept) ..."
-  elif [[ -f "$STOCK_EXE" && "${FORCE_GAME_DOWNLOAD:-0}" != "1" ]]; then
-    echo "Updating STAR WARS Battlefront II in ${GAME_DIR} (only what changed is downloaded) ..."
-  else
-    echo "Downloading STAR WARS Battlefront II (about 100 GB) into ${GAME_DIR}. This takes a while ..."
+  if [[ "${FORCE_GAME_DOWNLOAD:-0}" == "1" ]]; then
+    echo "Force Game Download is 1: deleting the old game files; everything is downloaded again (about 100 GB)."
+    find "$GAME_DIR" -mindepth 1 ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
   fi
-  echo "A progress line follows every ${PROGRESS_INTERVAL} seconds."
-  remove_outdated_files
   # download_game replaces the saved login with one that can't be renewed: keep ours.
   cp -p "$AUTH_FILE" "${AUTH_FILE}.keep" 2>/dev/null
   download_until_complete "$DL_TOKEN"; rc=$?
   [[ -f "${AUTH_FILE}.keep" ]] && mv -f "${AUTH_FILE}.keep" "$AUTH_FILE"
   if ((rc != 0)); then
+    stage "INSTALL FAILED"
     echo "The game download failed. Reinstall to continue it; if the EA login is refused, set a fresh EA Token first."
     exit 1
   fi
@@ -290,5 +509,6 @@ if [[ ! -f "${SERVER}/maprotation.txt" ]]; then
 ROT
 fi
 
+stage "KYBER INSTALL COMPLETE"
 echo "KYBER install complete."
 exit 0
