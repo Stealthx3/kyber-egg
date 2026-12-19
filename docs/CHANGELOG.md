@@ -8,6 +8,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The server no longer started after EA's update of Battlefront II and KYBER 2.0.0-beta10.3. KYBER now runs its own build of the game's executable, `kyber_starwarsbattlefrontii.exe`, and needs current game files; the yolk still carried the older KYBER and started the stock exe. The launcher installs that executable with `kyber_cli patch_game`, starts it, and replaces it when a KYBER release asks for another build.
 - A reinstall now updates the game. Maxima only compares file sizes, so the installer first removes everything but the `.cas` archives; Force Game Download = 1 deletes all game files first (before, it changed nothing for files already there).
 - A download with failed files no longer counts as finished, and the server refuses to start on half-updated files.
+- A dropped connection during the game download ("Downloader error ... IncompleteBody") left a damaged file, and the install then hung near 100%. Maxima retries by appending to the half-written file and still reports success. The installer now repeats the download until a pass has nothing left to fetch, fetching only the affected files again, and ends kyber_cli when it no longer exits by itself.
 - After a failed install the files stayed owned by root, so a server that worked before could no longer start.
 - Wine's `XDG_RUNTIME_DIR is invalid or not set` message is gone (it was harmless).
 

@@ -74,7 +74,7 @@ human() { numfmt --to=iec-i --suffix=B --format='%.1f' "$1" 2>/dev/null || echo 
 clock() { printf '%02d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
 disk_bytes() { local k; k=$(du -sk "$1" 2>/dev/null | cut -f1); echo $((${k:-0} * 1024)); }
 
-DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_BUILD=""
+DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_BUILD=""
 # Print kyber_cli's new complete lines, without its redrawn progress line or colour codes.
 # Notes the first "Error when downloading" in DL_FAILED: kyber_cli logs it but keeps running.
 flush_download_log() {
@@ -97,7 +97,13 @@ flush_download_log() {
     fi
     [[ -z "$DL_FAILED" && "$line" == *"Error when downloading"* ]] && DL_FAILED=$SECONDS
     # A single failed file doesn't stop kyber_cli, which then still reports success.
-    [[ "$line" == *"File download failed"* ]] && DL_BAD_FILES=$((DL_BAD_FILES + 1))
+    case "$line" in
+      *"Downloader error"* | *"File download failed"* | *"Failed to download ("*)
+        DL_BAD_FILES=$((DL_BAD_FILES + 1))
+        echo "  > A connection to EA dropped (${DL_BAD_FILES} so far); the affected file is downloaded again after this pass."
+        continue ;;
+      *"Installation finished"*) DL_FINISHED=$SECONDS ;;
+    esac
     [[ "$line" == *"Installing game build "* ]] && DL_BUILD=${line##*Installing game build }
     [[ -n "${line//[[:space:]]/}" ]] && echo "  > $line"
   done < <(printf '%s' "$chunk" | tr '\r' '\n')
@@ -105,13 +111,13 @@ flush_download_log() {
 
 # download_game TOKEN
 download_game() {
-  local pid rc start now bytes last_bytes last_t rate frac bp pct_txt
-  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_BUILD=""
+  local pid rc start now bytes last_bytes last_t rate frac bp pct_txt moved ended=""
+  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_FINISHED="" DL_BUILD=""
   # Run with the server's Wine runtime and prefix: after the files, Maxima runs the
   # game's installer steps ("touchup") in Wine.
   /usr/local/bin/kyber-server --with-wine /opt/kyber/kyber_cli download_game -p "$GAME_DIR" -t "$1" >"$DL_LOG" 2>&1 </dev/null &
   pid=$!
-  start=$SECONDS last_t=$SECONDS last_bytes=$(disk_bytes "$GAME_DIR")
+  start=$SECONDS last_t=$SECONDS moved=$SECONDS last_bytes=$(disk_bytes "$GAME_DIR")
   while kill -0 "$pid" 2>/dev/null; do
     sleep "$PROGRESS_INTERVAL" & wait $! 2>/dev/null
     flush_download_log
@@ -121,9 +127,20 @@ download_game() {
       kill "$pid" 2>/dev/null
       break
     fi
+    # After a dropped connection kyber_cli's byte count never matches again, so it waits forever
+    # although everything has run.
+    if [[ -n "$DL_FINISHED" ]] && ((SECONDS - DL_FINISHED >= 15)); then
+      ended=yes; kill "$pid" 2>/dev/null; break
+    fi
+    if ((SECONDS - moved >= 1200)); then
+      echo "No progress for 20 minutes; stopping kyber_cli."
+      DL_BAD_FILES=$((DL_BAD_FILES + 1)); ended=yes; kill "$pid" 2>/dev/null; break
+    fi
     now=$SECONDS bytes=$(disk_bytes "$GAME_DIR")
     rate=$(((bytes - last_bytes) / ((now - last_t) > 0 ? (now - last_t) : 1)))
     ((rate < 0)) && rate=0
+    [[ "$bytes $DL_PCT" != "${DL_LAST:-}" ]] && moved=$now
+    DL_LAST="$bytes $DL_PCT"
     pct_txt="kyber_cli has not reported a percentage yet"
     if [[ -n "$DL_PCT" ]]; then
       pct_txt="kyber_cli: ${DL_PCT}%"
@@ -135,10 +152,10 @@ download_game() {
     echo "[download $(clock $((now - start)))] $(human "$bytes") on disk, $(human "$rate")/s, ${pct_txt}"
     last_t=$now last_bytes=$bytes
   done
-  wait "$pid"; rc=$?
+  wait "$pid" 2>/dev/null; rc=$?
+  [[ -n "$ended" ]] && rc=0
   flush_download_log final
   [[ -n "$DL_FAILED" && "$rc" == 0 ]] && rc=1
-  ((DL_BAD_FILES)) && { echo "${DL_BAD_FILES} file(s) failed to download."; rc=1; }
   echo "[download $(clock $((SECONDS - start)))] kyber_cli exited with status ${rc}; $(human "$(disk_bytes "$GAME_DIR")") on disk."
   rm -f "$DL_LOG"
   return "$rc"
@@ -153,6 +170,8 @@ echo "Preparing the Wine runtime (${WINE_RUNTIME:-proton-ge} ${WINE_VERSION:-bun
 # KYBER runs its own build of the game's .exe (see kyber-server). Getting it first also checks
 # the EA login before any game file is touched.
 AUTH_FILE="${MAXIMA_DIR}/auth.toml"
+# Left over when an install is stopped during the download: the login that can be renewed (see below).
+[[ -f "${AUTH_FILE}.keep" ]] && mv -f "${AUTH_FILE}.keep" "$AUTH_FILE"
 EA_LOGIN=""
 while IFS= read -r line; do
   case "$line" in KYBER_EA_LOGIN=*) EA_LOGIN=${line#*=} ;; *) echo "$line" ;; esac
@@ -171,19 +190,52 @@ saved_access_token() {
 # size did not. Remove what would be missed: everything except the .cas archives (about 1 GB each,
 # whose size does change), so an update doesn't download the whole game again.
 remove_outdated_files() {
-  local newest
   if [[ "${FORCE_GAME_DOWNLOAD:-0}" == "1" ]]; then
     echo "Force Game Download is 1: removing the old game files first."
     find "$GAME_DIR" -mindepth 1 ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
     return
   fi
-  # After an interrupted run, archives that were being written can have their full size but not
-  # their full content. Those are the ones written last.
-  if download_unfinished; then
-    newest=$(find "$GAME_DIR" -type f -name '*.cas' -printf '%T@\n' | sort -rn | head -n1 | cut -d. -f1)
-    [[ -n "$newest" ]] && find "$GAME_DIR" -type f -name '*.cas' -newermt "@$((newest - 300))" -delete
-  fi
+  [[ -e "$UNFINISHED" ]] && remove_rewritten_files
   find "$GAME_DIR" -type f ! -name '*.cas' ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
+}
+
+# After an interrupted or faulty pass the size shows which new files are incomplete, but not for a
+# file that existed before: Maxima sets its full size first and then overwrites it. $UNFINISHED is
+# as old as the pass and lists the files that existed then.
+start_pass() { find "$GAME_DIR" -type f ! -path "$UNFINISHED" > /tmp/kyber-files; cat /tmp/kyber-files > "$UNFINISHED"; sleep 1; }
+remove_rewritten_files() {
+  local path since born
+  since=$(stat -c %Y "$UNFINISHED")
+  while IFS= read -r -d '' path; do
+    if [[ -s "$UNFINISHED" ]]; then
+      grep -qxF -- "$path" "$UNFINISHED" || continue
+    else
+      # Written by an earlier version of this script, without the list: go by the creation time.
+      born=$(stat -c %W "$path" 2>/dev/null)
+      ((${born:-0} >= since)) && continue
+    fi
+    rm -f -- "$path"
+  done < <(find "$GAME_DIR" -type f -newer "$UNFINISHED" ! -path "${KYBER_EXE}*" -print0)
+}
+
+# Game data written since the current pass began.
+files_written() { find "$GAME_DIR" -type f -newer "$UNFINISHED" \( -path "$GAME_DIR/Data/*" -o -path "$GAME_DIR/Patch/*" -o -path "$STOCK_EXE" \) | wc -l; }
+
+# Download, then repeat until a pass has nothing left to fetch. Maxima retries a dropped connection
+# by appending to the half-written file, and then reports success; the next pass sees the wrong
+# size and downloads that file again.
+download_until_complete() {
+  local pass written
+  for pass in 1 2 3 4 5 6; do
+    ((pass > 1)) && echo "Checking the game files (pass ${pass}) ..."
+    start_pass
+    download_game "$1" || return 1
+    written=$(files_written)
+    if ((DL_BAD_FILES == 0 && written == 0)); then echo "All game files are complete."; return 0; fi
+    ((DL_BAD_FILES)) && remove_rewritten_files
+  done
+  echo "The connection to EA keeps dropping; some files are still incomplete."
+  return 1
 }
 
 # 3. Game files -----------------------------------------------------------------
@@ -212,14 +264,11 @@ else
   fi
   echo "A progress line follows every ${PROGRESS_INTERVAL} seconds."
   remove_outdated_files
-  touch "$UNFINISHED"
   # download_game replaces the saved login with one that can't be renewed: keep ours.
   cp -p "$AUTH_FILE" "${AUTH_FILE}.keep" 2>/dev/null
-  download_game "$DL_TOKEN"; rc=$?
+  download_until_complete "$DL_TOKEN"; rc=$?
   [[ -f "${AUTH_FILE}.keep" ]] && mv -f "${AUTH_FILE}.keep" "$AUTH_FILE"
   if ((rc != 0)); then
-    # Any archive written in a run with failed files may be one of them.
-    ((DL_BAD_FILES)) && find "$GAME_DIR" -type f -name '*.cas' -newer "$UNFINISHED" -delete
     echo "The game download failed. Reinstall to continue it; if the EA login is refused, set a fresh EA Token first."
     exit 1
   fi
