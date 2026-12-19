@@ -4,7 +4,17 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ## [Unreleased]
 
+### Fixed (EA's December 2026 game update; tested with a stand-in for kyber_cli, not yet with a real EA login)
+- The server no longer started after EA's update of Battlefront II and KYBER 2.0.0-beta10.3. KYBER now runs its own build of the game's executable, `kyber_starwarsbattlefrontii.exe`, and needs current game files; the yolk still carried the older KYBER and started the stock exe. The launcher installs that executable with `kyber_cli patch_game`, starts it, and replaces it when a KYBER release asks for another build.
+- A reinstall now updates the game. Maxima only compares file sizes, so the installer first removes everything but the `.cas` archives; Force Game Download = 1 deletes all game files first (before, it changed nothing for files already there).
+- A download with failed files no longer counts as finished, and the server refuses to start on half-updated files.
+- After a failed install the files stayed owned by root, so a server that worked before could no longer start.
+- Wine's `XDG_RUNTIME_DIR is invalid or not set` message is gone (it was harmless).
+
 ### Added
+- One EA Token is enough: the launcher turns it into a saved EA login that renews itself.
+- `tools/build-yolk.sh` and a workflow that rebuilds the image when KYBER releases a new server image. The build stops if KYBER changes how its server is started.
+- Console warnings when the image is older than KYBER's, and when KYBER rejects the server's game version.
 - Wine thread sync (`WINE_SYNC`, default `auto`): the launcher turns on fsync for builds that have it (GE-Proton, Wine-GE), as Proton's own script does, instead of Wine's server-side synchronization, which can make server ticks uneven (a likely cause of in-game connection warnings while play is smooth). `esync` and `server` can be chosen; the console shows the mode next to the runtime.
 - Tick statistics (`KYBER_TICK_STATS=1`): a small KYBER plugin shipped in the image logs the server's ticks per second and average and worst tick time every 10 seconds.
 - Console commands: lines typed in the panel console now run in the game console (KYBER's `kyber_interface.Common/RunCommand` gRPC call, sent with curl). `help` lists some KYBER commands. kyber_cli itself doesn't read the console, so commands did nothing before. Each delivered command is confirmed with `[kyber] Sent to the game console: ...`, since KYBER prints a result only when the command returns text.

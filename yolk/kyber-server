@@ -7,6 +7,7 @@
 #                                pick the runtime, create or update the Wine prefix, then run CMD
 #                                with Maxima's Wine settings (install.sh runs kyber_cli download_game
 #                                this way: its post-download "touchup" runs the game installer in Wine)
+#   kyber-server --patch-game    only install or update the game executable KYBER needs (install.sh uses it)
 #
 # Every credential comes from the environment (egg variables), never from the startup line.
 # Wine runtime: WINE_RUNTIME = wine | wine-ge | proton | proton-ge (default) | proton-cachyos
@@ -17,6 +18,11 @@ set -uo pipefail
 SERVER_ROOT="${HOME:-/home/container}"
 RT_ROOT="${SERVER_ROOT}/.local/share/kyber/runtimes"
 MARKER_NAME=".kyber-wine-runtime"
+GAME_DIR="${SERVER_ROOT}/${GAME_FOLDER:-battlefront}"
+STOCK_EXE="${GAME_DIR}/starwarsbattlefrontii.exe"         # EA's current build: proves the game is there
+GAME_EXE="${GAME_DIR}/kyber_starwarsbattlefrontii.exe"    # the build KYBER runs (kyber_cli patch_game)
+MAXIMA_DIR="${XDG_DATA_HOME:-${SERVER_ROOT}/.local/share}/maxima"
+AUTH_FILE="${MAXIMA_DIR}/auth.toml"
 
 log()  { echo -e "\033[1;36m[kyber]\033[0m $*"; }
 warn() { echo -e "\033[1;33m[kyber] WARNING:\033[0m $*" >&2; }
@@ -306,6 +312,100 @@ prepare_prefix() {
 }
 
 # ---------------------------------------------------------------------------
+# KYBER's game executable
+# ---------------------------------------------------------------------------
+# Since EA's December 2026 update KYBER doesn't run the stock exe. Each KYBER release names one
+# older build, and "kyber_cli patch_game" puts that exe next to the stock one. It needs an EA
+# login; email and password don't work there (Maxima's password login is a stub that panics),
+# only an EA token. A token login makes Maxima save a refresh token in auth.toml, so one EA
+# token is enough: later runs renew the saved login by themselves.
+
+# The build this image's KYBER asks for, or nothing if it can't be read.
+wanted_exe_build() {
+  grep -aoE '/shift/star_wars_battlefront/[A-Za-z0-9_/]+\.zip' /opt/kyber/librust_lib.so 2>/dev/null | head -n1
+}
+
+# download_game stores a login without a refresh token; that one can't be renewed.
+has_saved_login() { [[ -f "$AUTH_FILE" ]] && grep -Eq '^refresh_token = "[^"]+"' "$AUTH_FILE"; }
+
+# run_patch_game saved|token
+run_patch_game() {
+  local work out rc line
+  # patch_game stages the exe in the temp folder, and Wings' /tmp holds only 100 MB.
+  work="$(mktemp -d "${SERVER_ROOT}/.kyber-patch.XXXXXX")" || return 1
+  out="$work/log"
+  local -a login=(env -u MAXIMA_CREDENTIALS -u EA_TOKEN)
+  [[ "$1" == token ]] && login=(env -u EA_TOKEN MAXIMA_CREDENTIALS="$EA_TOKEN")
+  (cd /opt/kyber && TMPDIR="$work" timeout -k 10 1800 "${login[@]}" ./kyber_cli patch_game --game-path "$GAME_DIR") >"$out" 2>&1 </dev/null
+  rc=$?
+  # Only kyber_cli's own messages: no backtraces, and no URLs or tokens (its errors quote them).
+  # shellcheck disable=SC2016
+  while IFS= read -r line; do
+    [[ -n "${EA_TOKEN:-}" ]] && line=${line//"$EA_TOKEN"/[hidden]}
+    echo "  > $line"
+  done < <(grep -E '^\[[0-9: -]+\] \[(info|warn|error)\]' "$out" | grep -v 'Listening on' |
+             sed -E 's#https?://[^ )]+#[url]#g; s/token `[^`]*`/token [hidden]/g' | cut -c1-300)
+  rm -rf "$work"
+  [[ -f "$AUTH_FILE" ]] && chmod 600 "$AUTH_FILE"
+  return "$rc"
+}
+
+# Install or update GAME_EXE. Sets EA_LOGIN to the login that worked (saved or token).
+# A token used before goes last: it has most likely expired, and the saved login replaced it.
+patch_game() {
+  local used="${MAXIMA_DIR}/.ea-token-used" sum="" how
+  local -a order=()
+  EA_LOGIN=""
+  mkdir -p "$MAXIMA_DIR" "$GAME_DIR"
+  has_saved_login && order=(saved)
+  if [[ -n "${EA_TOKEN:-}" ]]; then
+    sum="$(printf '%s' "$EA_TOKEN" | sha256sum | cut -d' ' -f1)"
+    if [[ "$(cat "$used" 2>/dev/null)" == "$sum" ]]; then order+=(token); else order=(token "${order[@]}"); fi
+  fi
+  ((${#order[@]})) || { warn "no EA login yet: EA Token is empty and none was saved earlier."; return 1; }
+  for how in "${order[@]}"; do
+    if [[ "$how" == token ]]; then log "Checking KYBER's game executable (logging in with the EA Token) ..."
+    else log "Checking KYBER's game executable (using the saved EA login) ..."; fi
+    if run_patch_game "$how" && [[ -f "$GAME_EXE" ]]; then
+      EA_LOGIN="$how"
+      [[ "$how" == token ]] && echo "$sum" > "$used"
+      wanted_exe_build > "${GAME_EXE}.build"
+      return 0
+    fi
+  done
+  return 1
+}
+
+# On every boot: nothing to do when the exe matches this KYBER build. Once a day the saved login is
+# used anyway, so it stays fresh for the next update; a failure then is only a warning.
+ensure_game_exe() {
+  local want have
+  want="$(wanted_exe_build)"; have="$(cat "${GAME_EXE}.build" 2>/dev/null)"
+  if [[ -f "$GAME_EXE" && -n "$want" && "$want" == "$have" ]]; then
+    has_saved_login || return 0
+    [[ -n "$(find "$AUTH_FILE" -mmin +1440 2>/dev/null)" ]] || return 0
+    patch_game || warn "the saved EA login could not be renewed. The server still starts, but the next game update will need a fresh EA Token."
+    return 0
+  fi
+  patch_game && return 0
+  if [[ -f "$GAME_EXE" ]]; then
+    warn "could not check $(basename "$GAME_EXE"); starting with the one that is there. If the game fails to start, set a fresh EA Token and reinstall."
+    return 0
+  fi
+  fail "KYBER's game executable is missing, and it could not be downloaded.
+  KYBER needs it since EA's December 2026 update of Battlefront II. To fix it (once):
+    1. On your PC, run 'kyber_cli get_ea_token'.
+    2. Paste the token into 'EA Token' in the Startup tab.
+    3. Reinstall the server right away. This also updates the game files; it doesn't start from zero.
+  After that the server renews its EA login by itself."
+}
+
+# ---------------------------------------------------------------------------
+if [[ "${1:-}" == "--patch-game" ]]; then
+  patch_game || exit 1
+  echo "KYBER_EA_LOGIN=${EA_LOGIN}"
+  exit 0
+fi
 if [[ "${1:-}" == "--with-wine" ]]; then
   shift
   select_runtime
@@ -322,8 +422,6 @@ if [[ "${1:-}" == "--resolve-only" ]]; then
 fi
 
 # 1. Inputs -----------------------------------------------------------------
-GAME_DIR="${SERVER_ROOT}/${GAME_FOLDER:-battlefront}"
-GAME_EXE="${GAME_DIR}/starwarsbattlefrontii.exe"
 if [[ -n "${MAXIMA_CREDENTIALS:-}" ]]; then
   CREDENTIALS="${MAXIMA_CREDENTIALS}"
   [[ "$CREDENTIALS" == *:* ]] || fail "MAXIMA_CREDENTIALS must look like email:password."
@@ -336,9 +434,35 @@ else
 fi
 [[ -n "${KYBER_TOKEN:-}" ]] || fail "KYBER_TOKEN is empty. Run 'kyber_cli get_token' (after logging in to KYBER once) and paste it into 'KYBER Token'."
 [[ -n "${KYBER_SERVER_NAME:-}" ]] || fail "KYBER_SERVER_NAME is empty. Set 'Server Name' in the Startup tab."
-[[ -f "$GAME_EXE" ]] || fail "Game not found at ${GAME_EXE}.
+[[ ! -e "${GAME_DIR}/.kyber-update-unfinished" ]] || fail "The last game download or update did not finish, so the game files are incomplete.
+  Reinstall the server to continue it (with a fresh EA Token if the installer asks for one)."
+[[ -f "$STOCK_EXE" || -f "$GAME_EXE" ]] || fail "Game not found in ${GAME_DIR}.
   Reinstall the server with a fresh EA Token (from 'kyber_cli get_ea_token') so the installer downloads it,
   or upload a Battlefront II install into the '${GAME_FOLDER:-battlefront}' folder over SFTP."
+
+# Wine's display driver complains "XDG_RUNTIME_DIR is invalid or not set" without one. Harmless.
+if [[ -z "${XDG_RUNTIME_DIR:-}" ]]; then
+  XDG_RUNTIME_DIR="$(mktemp -d /tmp/runtime.XXXXXX)" && export XDG_RUNTIME_DIR
+fi
+
+# An image older than KYBER's current release is the usual reason a server stops working after an
+# update, so say so. Only a hint: no answer within a few seconds means no message.
+check_image_age() {
+  local repo=armchairdevelopers/kyber-server token now
+  [[ "${KYBER_BASE_DIGEST:-}" == sha256:* ]] || return 0
+  token="$(curl -fsS --max-time 5 "https://ghcr.io/token?service=ghcr.io&scope=repository:${repo}:pull" 2>/dev/null | sed -n 's/.*"token":"\([^"]*\)".*/\1/p')"
+  [[ -n "$token" ]] || return 0
+  now="$(curl -fsSI --max-time 5 -H "Authorization: Bearer ${token}" -H 'Accept: application/vnd.oci.image.index.v1+json' \
+           "https://ghcr.io/v2/${repo}/manifests/latest" 2>/dev/null | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}')"
+  [[ -z "$now" || "$now" == "$KYBER_BASE_DIGEST" ]] ||
+    warn "KYBER has released a newer server than the one in this image. If the server doesn't start or isn't listed, the yolk image needs a rebuild (then restart the server)."
+}
+check_image_age
+
+# The executable KYBER runs (kept in step with the KYBER build in this image).
+ensure_game_exe
+[[ -f "${GAME_DIR}/.kyber-game-build" ]] ||
+  warn "can't tell which version the game files are. If they are older than EA's latest update, reinstall the server to update them."
 
 # 2. Wine runtime ------------------------------------------------------------
 select_runtime
@@ -362,7 +486,7 @@ fi
 for v in KYBER_SERVER_DESCRIPTION KYBER_SERVER_PASSWORD KYBER_SERVER_MAX_PLAYERS KYBER_MAP_ROTATION KYBER_MOD_FOLDER; do
   [[ -z "${!v:-}" ]] && unset "$v"
 done
-unset EA_TOKEN   # install-time only
+unset EA_TOKEN   # only for ensure_game_exe above
 if [[ -z "${KYBER_MAP_ROTATION:-}" && -f "${SERVER_ROOT}/maprotation.txt" ]] \
    && grep -qvE '^[[:space:]]*(#|$)' "${SERVER_ROOT}/maprotation.txt"; then
   KYBER_MAP_ROTATION="$(tr -d '\r' < "${SERVER_ROOT}/maprotation.txt" | grep -vE '^[[:space:]]*(#|$)' | base64 -w0)"
@@ -439,6 +563,8 @@ redact_output() {
       ((${#s} >= 4)) && line=${line//"$s"/[hidden]}
     done
     printf '%s\n' "$line"
+    [[ "$line" == *"game version is not supported"* ]] &&
+      warn "KYBER rejected this server's game version. Reinstall the server to update the game files, and make sure the yolk image is current."
   done
 }
 exec > >(redact_output) 2>&1
@@ -493,7 +619,7 @@ stop_server() {
   fi
   # Ask the game to close as Windows would (no /f), then wait for kyber_cli, which exits
   # once the game has.
-  WINEDEBUG=-all timeout 15 "$WINE_BIN" taskkill /im starwarsbattlefrontii.exe >/dev/null 2>&1
+  WINEDEBUG=-all timeout 15 "$WINE_BIN" taskkill /im "$(basename "$GAME_EXE")" >/dev/null 2>&1
   for _ in $(seq 1 15); do kill -0 "$KPID" 2>/dev/null || break; sleep 1; done
   # Still running: end the Wine session. wineserver saves the prefix's registry on SIGTERM.
   wineserver="$(dirname "$WINE_BIN")/wineserver"

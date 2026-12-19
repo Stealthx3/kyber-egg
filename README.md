@@ -38,15 +38,15 @@ A Pelican Panel egg and Docker yolk that run a [KYBER](https://github.com/Armcha
 ### 1. Build and push the yolk
 
 ```bash
-docker build -t ghcr.io/stealthx3/kyber-yolk:latest yolk/
-docker build --target installer -t ghcr.io/stealthx3/kyber-yolk:installer yolk/
-docker push ghcr.io/stealthx3/kyber-yolk:latest
-docker push ghcr.io/stealthx3/kyber-yolk:installer
+tools/build-yolk.sh          # build both tags on KYBER's current image and smoke-test them
+tools/build-yolk.sh --push   # the same, then push
 ```
+
+The [Yolk image](.github/workflows/yolk.yml) workflow does this by itself every 6 hours when KYBER has released a new server image. See [Updates](#updates).
 
 Both tags default to root; Wings starts every server container with its own user (uid 988 by default), so the server never runs as root. The `:installer` tag is what the egg names for installs. The egg uses it for the install script, because Wings runs the installer with the image's own user and mounts `/mnt/install` readable by root only. The install script hands its files to the owner Wings set on the server folder.
 
-Rebuild with `--pull` to pick up a newer KYBER release; the launcher copies the KYBER module from the image into the server on every boot. To pin the base, pass `--build-arg KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server@sha256:…`. To bake a different GE-Proton, pass `PROTON_GE_VERSION`, `PROTON_GE_ASSET` and `PROTON_GE_SHA512`.
+The launcher copies the KYBER module from the image into the server on every boot. To pin the base, pass `--build-arg KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server@sha256:…`. To bake a different GE-Proton, pass `PROTON_GE_VERSION`, `PROTON_GE_ASSET` and `PROTON_GE_SHA512`.
 
 ### 2. Import the egg
 
@@ -56,13 +56,29 @@ Admin → Eggs → Import `egg-kyber.json`. To change the image or author, edit 
 
 - **Allocation:** one port per server, UDP. See [Port allocations](#port-allocations).
 - **Disk:** about 120 GB (game ~100 GB, plus about 1 GB per cached Proton build). **RAM:** 4 GB or more.
-- **Variables:** EA Email and EA Password of an account that owns the game, a KYBER Token (`kyber_cli get_token`), the server name. For the automatic game download, set an EA Token (`kyber_cli get_ea_token`) right before installing, since it expires quickly; otherwise upload the game into `battlefront/` over SFTP.
+- **Variables:** EA Email and EA Password of an account that owns the game, a KYBER Token (`kyber_cli get_token`), the server name. Set an EA Token (`kyber_cli get_ea_token`) right before installing, since it expires quickly. It is needed once; after that the server keeps its own EA login. Without one, upload the game into `battlefront/` over SFTP, including `kyber_starwarsbattlefrontii.exe`.
 - **PID limit:** Wine plus Frostbite start many threads. If the server dies with "resource temporarily unavailable", raise `docker.container_pid_limit` in the Wings config.
 
 ### 4. Console and stopping
 
 - **Console commands:** a line typed in the panel's console runs in the game console, through KYBER's own command call. KYBER's commands start with `Kyber.`, for example `Kyber.Broadcast Restart in 5 minutes`, `Kyber.LoadLevel <level> <mode>`, `Kyber.ShuffleTeams`. Type `help` for a short list. The result appears as `[Console] Result: ...`.
 - **Stopping:** the panel's Stop button (or typing `stop`) warns the players with a broadcast, asks the game to close, waits for it, ends the Wine session in order (Wine saves its registry) and exits cleanly. If the game doesn't close within about 15 seconds, its Wine session is ended; the whole stop takes at most about a minute. Player stats are kept by KYBER's online service, not on the server's disk. Optional variables: `KYBER_STOP_MESSAGE`, `KYBER_STOP_DELAY` (seconds, default 3).
+
+## Updates
+
+Three things have to match: the game files, KYBER (in the yolk image) and the game executable KYBER runs. Since EA's update of December 2026 that last one is a separate file, `kyber_starwarsbattlefrontii.exe`, which KYBER picks per release.
+
+| What changed | What to do |
+|---|---|
+| KYBER released a new version | Restart the server once the image is rebuilt (the workflow checks every 6 hours). Wings pulls the new image, and the launcher fetches a new game executable if that KYBER version asks for one. |
+| EA updated Battlefront II | **Reinstall** the server. It updates the game in place: the large `.cas` archives whose size is unchanged are kept. |
+| The console asks for an EA login | Paste a fresh EA Token (`kyber_cli get_ea_token`) and reinstall right away. |
+
+- **EA login:** the email and password only start the game; EA's download service needs a token. The first EA Token is turned into a saved login (`.local/share/maxima/auth.toml`) that renews itself and is used at least once a day when the server starts. How long EA keeps an unused login valid isn't documented.
+- **Interrupted updates:** the server refuses to start on half-updated files. Reinstall to continue.
+- **Doubtful game files:** Maxima only compares file sizes. Set **Force Game Download** to 1 and reinstall to delete the game folder's files and download everything again.
+- **When KYBER changes how its server starts**, the image build stops on purpose and GitHub emails the repository owner, because the launcher then needs a review. The previous image stays in place. The launcher also warns in the console when its image is older than KYBER's.
+- `XDG_RUNTIME_DIR is invalid or not set` in an older console log is a harmless Wine message, not the reason a server fails to start.
 
 ## Port allocations
 
@@ -103,6 +119,7 @@ Every runtime runs by pointing Maxima's `MAXIMA_WINE_COMMAND` at the build's `wi
 
 - Pelican shows every egg variable to anyone with access to the server, so EA credentials and tokens are readable by subusers. Use a dedicated EA account that owns the game.
 - As in KYBER's own image, the EA login is passed to `kyber_cli` as a process argument inside the container.
+- The saved EA login in `.local/share/maxima/auth.toml` gives access to the EA account. Only the server's user can read it (mode 600), but anyone with file or SFTP access to the server can too.
 - The server's output passes a filter that replaces the EA login, password, email and KYBER token with `[hidden]`, so they don't reach the console or Docker's log.
 - KYBER's module serves its command interface (no authentication) on a random port on every address of the container, as upstream does. Containers in the same Wings network could reach it; nothing outside the node can.
 

@@ -15,7 +15,12 @@ if [[ ! -L /home/container ]]; then
   ln -s "$SERVER" /home/container || exit 1
 fi
 export HOME=/home/container
+# This script deletes outdated files in the game folder, so it must be a real subfolder.
+case "${GAME_FOLDER:-battlefront}" in . | .. | */* | .*) echo "Game Folder '${GAME_FOLDER}' is not a usable folder name."; exit 1 ;; esac
 GAME_DIR="${HOME}/${GAME_FOLDER:-battlefront}"
+STOCK_EXE="${GAME_DIR}/starwarsbattlefrontii.exe"
+KYBER_EXE="${GAME_DIR}/kyber_starwarsbattlefrontii.exe"
+UNFINISHED="${GAME_DIR}/.kyber-update-unfinished"   # exists while the game files are incomplete
 cd "$HOME" || exit 1
 mkdir -p "$GAME_DIR" "${SERVER}/${MOD_FOLDER:-mods}"
 
@@ -40,13 +45,22 @@ start_display() {
   for _ in $(seq 1 20); do [[ -e "/tmp/.X11-unix/X${n}" ]] && return 0; sleep 0.5; done
   echo "Xvfb did not start, so Wine has no display."
 }
-trap '[[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null' EXIT
+# The installer runs as root; give everything it wrote to the owner Wings set on /mnt/server. Also
+# after a failed install: a server that worked before must still be able to use its files.
+# shellcheck disable=SC2329  # called by the trap below
+finish() {
+  [[ -n "$XVFB_PID" ]] && kill "$XVFB_PID" 2>/dev/null
+  echo "Setting file ownership for the server user ..."
+  chown -R --reference="$SERVER" "$SERVER"
+}
+trap finish EXIT
 start_display
 
 # Maxima keeps the download it is working on as "current" in its queue until the files are
 # in and the game's installer steps ("touchup") have run. Such a download is resumed, even
 # when the game's .exe is already there.
 download_unfinished() {
+  [[ -e "$UNFINISHED" ]] && return 0
   [[ -f "${MAXIMA_DIR}/download_queue.json" ]] &&
     grep -Eq '"current"[[:space:]]*:[[:space:]]*\{' "${MAXIMA_DIR}/download_queue.json"
 }
@@ -60,7 +74,7 @@ human() { numfmt --to=iec-i --suffix=B --format='%.1f' "$1" 2>/dev/null || echo 
 clock() { printf '%02d:%02d:%02d' $(($1 / 3600)) $(($1 % 3600 / 60)) $(($1 % 60)); }
 disk_bytes() { local k; k=$(du -sk "$1" 2>/dev/null | cut -f1); echo $((${k:-0} * 1024)); }
 
-DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED=""
+DL_LOG="" DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_BUILD=""
 # Print kyber_cli's new complete lines, without its redrawn progress line or colour codes.
 # Notes the first "Error when downloading" in DL_FAILED: kyber_cli logs it but keeps running.
 flush_download_log() {
@@ -82,16 +96,20 @@ flush_download_log() {
       [[ "$line" == *"Downloading game"* ]] && continue
     fi
     [[ -z "$DL_FAILED" && "$line" == *"Error when downloading"* ]] && DL_FAILED=$SECONDS
+    # A single failed file doesn't stop kyber_cli, which then still reports success.
+    [[ "$line" == *"File download failed"* ]] && DL_BAD_FILES=$((DL_BAD_FILES + 1))
+    [[ "$line" == *"Installing game build "* ]] && DL_BUILD=${line##*Installing game build }
     [[ -n "${line//[[:space:]]/}" ]] && echo "  > $line"
   done < <(printf '%s' "$chunk" | tr '\r' '\n')
 }
 
+# download_game TOKEN
 download_game() {
   local pid rc start now bytes last_bytes last_t rate frac bp pct_txt
-  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED=""
+  DL_LOG=$(mktemp /tmp/kyber-download.XXXXXX) DL_SHOWN=0 DL_PCT="" DL_FAILED="" DL_BAD_FILES=0 DL_BUILD=""
   # Run with the server's Wine runtime and prefix: after the files, Maxima runs the
   # game's installer steps ("touchup") in Wine.
-  /usr/local/bin/kyber-server --with-wine /opt/kyber/kyber_cli download_game -p "$GAME_DIR" -t "$EA_TOKEN" >"$DL_LOG" 2>&1 </dev/null &
+  /usr/local/bin/kyber-server --with-wine /opt/kyber/kyber_cli download_game -p "$GAME_DIR" -t "$1" >"$DL_LOG" 2>&1 </dev/null &
   pid=$!
   start=$SECONDS last_t=$SECONDS last_bytes=$(disk_bytes "$GAME_DIR")
   while kill -0 "$pid" 2>/dev/null; do
@@ -120,6 +138,7 @@ download_game() {
   wait "$pid"; rc=$?
   flush_download_log final
   [[ -n "$DL_FAILED" && "$rc" == 0 ]] && rc=1
+  ((DL_BAD_FILES)) && { echo "${DL_BAD_FILES} file(s) failed to download."; rc=1; }
   echo "[download $(clock $((SECONDS - start)))] kyber_cli exited with status ${rc}; $(human "$(disk_bytes "$GAME_DIR")") on disk."
   rm -f "$DL_LOG"
   return "$rc"
@@ -130,36 +149,89 @@ download_game() {
 echo "Preparing the Wine runtime (${WINE_RUNTIME:-proton-ge} ${WINE_VERSION:-bundled}) and Maxima's Wine prefix ..."
 /usr/local/bin/kyber-server --with-wine || echo "Wine preparation failed; the server will retry on boot."
 
-# 2. Game files -----------------------------------------------------------------
-if [[ -f "${GAME_DIR}/starwarsbattlefrontii.exe" && "${FORCE_GAME_DOWNLOAD:-0}" != "1" ]] && ! download_unfinished; then
-  echo "Battlefront II is already in ${GAME_DIR}; skipping the download."
-  echo "(Set 'Force Game Download' to 1 and reinstall to download it again.)"
-elif [[ -z "${EA_TOKEN:-}" ]] && download_unfinished; then
-  echo "An earlier game download did not finish (files or the game's installer steps are missing)."
-  echo "Generate a fresh EA token, paste it into 'EA Token' and reinstall right away to resume it."
-  exit 1
-elif [[ -z "${EA_TOKEN:-}" ]]; then
-  echo "EA Token is empty, so the game was not downloaded. Either:"
-  echo "  - run 'kyber_cli get_ea_token', paste the token into 'EA Token' and reinstall right away (it expires quickly), or"
-  echo "  - upload a Battlefront II install (starwarsbattlefrontii.exe at its root) into '${GAME_FOLDER:-battlefront}' over SFTP."
-else
+# 2. EA login and KYBER's game executable ------------------------------------------------
+# KYBER runs its own build of the game's .exe (see kyber-server). Getting it first also checks
+# the EA login before any game file is touched.
+AUTH_FILE="${MAXIMA_DIR}/auth.toml"
+EA_LOGIN=""
+while IFS= read -r line; do
+  case "$line" in KYBER_EA_LOGIN=*) EA_LOGIN=${line#*=} ;; *) echo "$line" ;; esac
+done < <(/usr/local/bin/kyber-server --patch-game 2>&1)
+
+# The access token of the saved EA login (patch_game has just renewed it).
+saved_access_token() {
+  awk -F' = ' '
+    $1 == "selected" { gsub(/"/, "", $2); want = $2 }
+    /^\[accounts\./ { id = $0; gsub(/^\[accounts\."?|"?\]$/, "", id) }
+    $1 == "access_token" { gsub(/"/, "", $2); token[id] = $2 }
+    END { print token[want] }' "$AUTH_FILE" 2>/dev/null
+}
+
+# Maxima only compares file sizes, so on its own it keeps a file whose content changed but whose
+# size did not. Remove what would be missed: everything except the .cas archives (about 1 GB each,
+# whose size does change), so an update doesn't download the whole game again.
+remove_outdated_files() {
+  local newest
+  if [[ "${FORCE_GAME_DOWNLOAD:-0}" == "1" ]]; then
+    echo "Force Game Download is 1: removing the old game files first."
+    find "$GAME_DIR" -mindepth 1 ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
+    return
+  fi
+  # After an interrupted run, archives that were being written can have their full size but not
+  # their full content. Those are the ones written last.
   if download_unfinished; then
-    echo "Resuming the unfinished game download in ${GAME_DIR} (files already there are kept) ..."
+    newest=$(find "$GAME_DIR" -type f -name '*.cas' -printf '%T@\n' | sort -rn | head -n1 | cut -d. -f1)
+    [[ -n "$newest" ]] && find "$GAME_DIR" -type f -name '*.cas' -newermt "@$((newest - 300))" -delete
+  fi
+  find "$GAME_DIR" -type f ! -name '*.cas' ! -path "${KYBER_EXE}*" ! -path "$UNFINISHED" -delete
+}
+
+# 3. Game files -----------------------------------------------------------------
+if [[ -z "$EA_LOGIN" ]]; then
+  if [[ -n "${EA_TOKEN:-}" ]]; then
+    echo "EA did not accept the login. EA tokens expire quickly: run 'kyber_cli get_ea_token' again,"
+    echo "paste the new token into 'EA Token' and reinstall right away. No game files were changed."
+    exit 1
+  elif download_unfinished; then
+    echo "An earlier game download did not finish (files or the game's installer steps are missing)."
+    echo "Generate a fresh EA token, paste it into 'EA Token' and reinstall right away to resume it."
+    exit 1
+  fi
+  echo "Without an EA login the game can't be downloaded or updated. Either:"
+  echo "  - run 'kyber_cli get_ea_token', paste the token into 'EA Token' and reinstall right away (it expires quickly), or"
+  echo "  - upload an up-to-date Battlefront II install into '${GAME_FOLDER:-battlefront}' over SFTP, with KYBER's"
+  echo "    kyber_starwarsbattlefrontii.exe next to starwarsbattlefrontii.exe (the KYBER Launcher puts it there)."
+else
+  if [[ "$EA_LOGIN" == token ]]; then DL_TOKEN="$EA_TOKEN"; else DL_TOKEN="$(saved_access_token)"; fi
+  if download_unfinished; then
+    echo "Resuming the unfinished game download in ${GAME_DIR} (finished archives are kept) ..."
+  elif [[ -f "$STOCK_EXE" && "${FORCE_GAME_DOWNLOAD:-0}" != "1" ]]; then
+    echo "Updating STAR WARS Battlefront II in ${GAME_DIR} (only what changed is downloaded) ..."
   else
     echo "Downloading STAR WARS Battlefront II (about 100 GB) into ${GAME_DIR}. This takes a while ..."
   fi
   echo "A progress line follows every ${PROGRESS_INTERVAL} seconds."
-  if ! download_game; then
-    echo "kyber_cli download_game failed. EA tokens expire quickly: generate a fresh one and reinstall."
+  remove_outdated_files
+  touch "$UNFINISHED"
+  # download_game replaces the saved login with one that can't be renewed: keep ours.
+  cp -p "$AUTH_FILE" "${AUTH_FILE}.keep" 2>/dev/null
+  download_game "$DL_TOKEN"; rc=$?
+  [[ -f "${AUTH_FILE}.keep" ]] && mv -f "${AUTH_FILE}.keep" "$AUTH_FILE"
+  if ((rc != 0)); then
+    # Any archive written in a run with failed files may be one of them.
+    ((DL_BAD_FILES)) && find "$GAME_DIR" -type f -name '*.cas' -newer "$UNFINISHED" -delete
+    echo "The game download failed. Reinstall to continue it; if the EA login is refused, set a fresh EA Token first."
     exit 1
   fi
-  if [[ ! -f "${GAME_DIR}/starwarsbattlefrontii.exe" ]]; then
+  if [[ ! -f "$STOCK_EXE" ]]; then
     echo "The download finished but starwarsbattlefrontii.exe is not at the root of ${GAME_DIR}."
     exit 1
   fi
+  echo "${DL_BUILD:-unknown}" > "${GAME_DIR}/.kyber-game-build"
+  rm -f "$UNFINISHED"
 fi
 
-# 3. Example map rotation (used only when the Map Rotation variable is empty) ------------
+# 4. Example map rotation (used only when the Map Rotation variable is empty) ------------
 if [[ ! -f "${SERVER}/maprotation.txt" ]]; then
   cat > "${SERVER}/maprotation.txt" <<'ROT'
 # One entry per line: Mode;MapPath   (lines starting with # are ignored)
@@ -168,10 +240,6 @@ if [[ ! -f "${SERVER}/maprotation.txt" ]]; then
 #HeroesVersusVillains;S5_1/Levels/MP/Geonosis_01/Geonosis_01
 ROT
 fi
-
-# The installer runs as root; give everything it wrote to the owner Wings set on /mnt/server.
-echo "Setting file ownership for the server user ..."
-chown -R --reference="$SERVER" "$SERVER"
 
 echo "KYBER install complete."
 exit 0

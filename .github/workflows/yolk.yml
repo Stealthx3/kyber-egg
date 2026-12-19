@@ -1,0 +1,41 @@
+# Keeps ghcr.io/stealthx3/kyber-yolk on KYBER's current server image. Wings pulls the image when a
+# server starts, so after a KYBER release a restart is enough. If KYBER changes how its server is
+# started, the build fails on purpose and GitHub emails the owner (see KYBER_ENTRYPOINT_SHA256).
+name: Yolk image
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  push:
+    branches: [main]
+    paths: ['yolk/**', 'tools/build-yolk.sh', '.github/workflows/yolk.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: write
+  actions: write   # only for the keep-alive step
+concurrency: yolk
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Is there a newer KYBER?
+        id: check
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then echo "build=1" >> "$GITHUB_OUTPUT"; exit 0; fi
+          rc=0; tools/build-yolk.sh --changed || rc=$?
+          case $rc in 0) echo "build=1" >> "$GITHUB_OUTPUT" ;; 1) ;; *) exit "$rc" ;; esac
+      - name: Build, test and push
+        if: steps.check.outputs.build == '1'
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          tools/build-yolk.sh --push
+      - name: Keep the schedule alive (GitHub disables it after 60 days without commits)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/yolk.yml/enable"

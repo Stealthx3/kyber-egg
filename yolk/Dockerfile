@@ -12,11 +12,19 @@
 # Base: ghcr.io/armchairdevelopers/kyber-server:latest is the head of KYBER's
 # stable branch. registry.kyber.gg/kyber-server:latest is an older 1.0 build
 # (checked 2026-12-03), so it is not the default.
-# Stage 1 digest: sha256:eb457ca10542dd44e56ab78f7966c9ef37d08080e02640b8f6ee8e3ceb6ddb94
+# Needs 2.0.0-beta10.3 or newer (patch_game, for EA's December 2026 game update).
 
 ARG KYBER_IMAGE=ghcr.io/armchairdevelopers/kyber-server:latest
 FROM --platform=linux/amd64 ${KYBER_IMAGE} AS base
 
+# Digest of that base (set by tools/build-yolk.sh): lets the daily workflow and the launcher see
+# when KYBER has released something newer.
+ARG KYBER_BASE_DIGEST=unknown
+# sha256 of the upstream entrypoint this launcher was written against. When upstream changes how a
+# server is started (as in 2.0.0-beta10.3, which needs a patched game exe), the build stops here
+# instead of publishing an image that can't start: compare /opt/kyber/entrypoint.sh with
+# yolk/kyber-server, then update this value.
+ARG KYBER_ENTRYPOINT_SHA256=c4f7cc7246f99459bf55e2531a8d6ecd4cf2ce6b38ddf37b36a5b278b41a0b2b
 ARG PROTON_GE_VERSION=GE-Proton11-16
 ARG PROTON_GE_ASSET=GE-Proton11-16-x86_64.tar.gz
 ARG PROTON_GE_SHA512=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47216dd321ca2bc7d12d4f63bc985e2e9b390464749bbb421b7d30026fa4b8fda264822
@@ -24,7 +32,10 @@ ARG PROTON_GE_SHA512=ea6d7c8b0f9f1bda56d89887674491cdf23f197b23be6c559e932469c47
 LABEL org.opencontainers.image.title="kyber-yolk" \
       org.opencontainers.image.description="Pelican yolk for KYBER (Star Wars Battlefront II) dedicated servers" \
       org.opencontainers.image.authors="Stealthx3" \
-      org.opencontainers.image.licenses=MIT
+      org.opencontainers.image.licenses=MIT \
+      org.opencontainers.image.source="https://github.com/Stealthx3/kyber-egg" \
+      org.opencontainers.image.base.name="ghcr.io/armchairdevelopers/kyber-server:latest" \
+      org.opencontainers.image.base.digest="${KYBER_BASE_DIGEST}"
 
 USER root
 ENV DEBIAN_FRONTEND=noninteractive
@@ -50,6 +61,12 @@ RUN set -eu; \
     rm -f /tmp/proton.tar.gz; \
     test -x "$dir/files/bin/wine64" || test -x "$dir/files/bin/wine"
 
+RUN set -eu; \
+    echo "${KYBER_ENTRYPOINT_SHA256}  /opt/kyber/entrypoint.sh" | sha256sum -c - || \
+      { echo "KYBER changed how its server is started; review /opt/kyber/entrypoint.sh:" >&2; cat /opt/kyber/entrypoint.sh >&2; exit 1; }; \
+    /opt/kyber/kyber_cli patch_game --help | grep -q -- --game-path; \
+    grep -aqE '/shift/star_wars_battlefront/[A-Za-z0-9_/]+\.zip' /opt/kyber/librust_lib.so
+
 # The module lives under /root, which Wings' unprivileged uid can't read: copy it
 # out. Fail the build loudly if any path the launcher relies on has moved.
 RUN set -eu; \
@@ -72,6 +89,7 @@ ENV USER=container \
     KYBER_BYPASS_DOCKER_I_REALLY_KNOW_WHAT_I_AM_DOING=1 \
     MAXIMA_DISABLE_WINE_VERIFICATION=1 \
     MAXIMA_DISABLE_QRC=1 \
+    KYBER_BASE_DIGEST=${KYBER_BASE_DIGEST} \
     KYBER_WINE_BUNDLED=/opt/wine-devel/bin/wine \
     KYBER_WINE_GE_BUNDLED=/home/kyber/wine/bin/wine64 \
     KYBER_WINE_GE_BUNDLED_VERSION=GE-Proton8-26 \
